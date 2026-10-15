@@ -1,17 +1,11 @@
-/* wowam-cmd.c - the commands.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-#include "wowam-cmd.h"
-#include "wowam-log.h"
-#include "wowam-zip.h"
-#include "murmur2.h"
+/* wowam-cmd.c - the commands */
+
+#include "wowam.h"
 
 #include <gio/gio.h>
 
@@ -96,7 +90,7 @@ resolve_mod_id(
 
 	data = wowam_json_data_array(response);
 	if (NULL == data || 0 == json_array_get_length(data)) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "no addon found for '%s' "
 		            "(try a numeric project id or the curseforge.com slug)",
 		            reference);
@@ -262,7 +256,7 @@ resolve_download_url(
 		}
 	}
 
-	g_set_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+	g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_DISTRIBUTABLE,
 	            "project %" G_GINT64_FORMAT " does not allow API downloads of "
 	            "file %" G_GINT64_FORMAT ";\n"
 	            "install it manually from https://www.curseforge.com/wow/addons",
@@ -310,7 +304,7 @@ verify_download(
 		actual = g_compute_checksum_for_data(type, (const guchar *)contents, length);
 
 		if (0 != g_ascii_strcasecmp(actual, expected)) {
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_CHECKSUM,
 			            "checksum mismatch for %s: expected %s, got %s",
 			            archive, expected, actual);
 			return FALSE;
@@ -410,7 +404,7 @@ install_file(
 
 	file = wowam_json_data_object(response);
 	if (NULL == file) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
 		            "file %" G_GINT64_FORMAT " has no record", file_id);
 		return FALSE;
 	}
@@ -458,7 +452,7 @@ install_file(
 
 	folders = wowam_zip_top_level_directories(zip);
 	if (0 == folders->len) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 		            "archive for file %" G_GINT64_FORMAT
 		            " contains no addon folders", file_id);
 		return FALSE;
@@ -555,7 +549,7 @@ wowam_cmd_detect(
 		           (NULL != app->host) ? " on " : "",
 		           (NULL != app->host) ? app->host : "");
 		wowam_warn("pass --wow-path, or add wow_path to the configuration file");
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "nothing found");
 		return FALSE;
 	}
@@ -655,7 +649,7 @@ wowam_cmd_search(
 	guint i;
 
 	if (NULL == arguments || NULL == arguments[0]) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
 		            "search needs a query\n%s search <query>",
 		            WOWAM_PROGRAM_NAME);
 		return FALSE;
@@ -739,7 +733,7 @@ wowam_cmd_info(
 	guint i;
 
 	if (NULL == arguments || NULL == arguments[0] || NULL != arguments[1]) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
 		            "info needs exactly one addon\n%s info <id|slug>",
 		            WOWAM_PROGRAM_NAME);
 		return FALSE;
@@ -764,7 +758,7 @@ wowam_cmd_info(
 
 	data = wowam_json_data_object(response);
 	if (NULL == data) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
 		            "project %" G_GINT64_FORMAT " has no record", mod_id);
 		return FALSE;
 	}
@@ -842,7 +836,7 @@ wowam_cmd_install(
 	gsize i;
 
 	if (NULL == arguments || NULL == arguments[0]) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
 		            "install needs at least one addon\n%s install <id|slug>...",
 		            WOWAM_PROGRAM_NAME);
 		return FALSE;
@@ -876,7 +870,7 @@ wowam_cmd_install(
 		slug = g_strdup(wowam_json_string(data, "slug"));
 
 		if (NULL == slug) {
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
 			            "project %" G_GINT64_FORMAT " has no slug", mod_id);
 			return FALSE;
 		}
@@ -1167,7 +1161,7 @@ wowam_cmd_remove(
 	guint i;
 
 	if (NULL == arguments || NULL == arguments[0]) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
 		            "remove needs at least one addon\n%s remove <addon>...",
 		            WOWAM_PROGRAM_NAME);
 		return FALSE;
@@ -1178,14 +1172,14 @@ wowam_cmd_remove(
 	}
 
 	if (0 == wowam_state_count(app->state)) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "nothing managed for %s", app->flavor->directory);
 		return FALSE;
 	}
 
 	selected = select_addons(app, arguments);
 	if (0 == selected->len) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "nothing to remove");
 		return FALSE;
 	}
@@ -1314,7 +1308,7 @@ wowam_cmd_adopt(
 	}
 
 	if (!wowam_fs_is_dir(app->fs, app->addons_dir)) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "no AddOns directory at %s%s%s", app->addons_dir,
 		            (NULL != app->host) ? " on " : "",
 		            (NULL != app->host) ? app->host : "");
@@ -1370,7 +1364,7 @@ wowam_cmd_adopt(
 	          unmanaged->len, fingerprints->len);
 
 	if (0 == fingerprints->len) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "no fingerprintable addon folders found");
 		return FALSE;
 	}
@@ -1548,20 +1542,20 @@ wowam_cmd_fingerprint(
 	gsize i;
 
 	if (NULL == arguments || NULL == arguments[0]) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
 		            "fingerprint needs at least one path\n"
 		            "%s fingerprint <file|folder>...", WOWAM_PROGRAM_NAME);
 		return FALSE;
 	}
 
 	if (app->fingerprint_addon && app->fingerprint_folder) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
 		            "--addon and --folder are alternatives");
 		return FALSE;
 	}
 
 	if (app->fingerprint_seed < 0 || app->fingerprint_seed > G_MAXUINT32) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
 		            "seed must be between 0 and %u", G_MAXUINT32);
 		return FALSE;
 	}
@@ -1608,7 +1602,7 @@ wowam_cmd_fingerprint(
 	}
 
 	if (failed) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_GENERAL,
 		            "could not fingerprint every path");
 		return FALSE;
 	}

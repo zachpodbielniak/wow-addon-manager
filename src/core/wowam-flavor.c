@@ -1,20 +1,17 @@
-/* wowam-flavor.c - World of Warcraft flavors.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * World of Warcraft keeps each client build in its own directory under the
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* wowam-flavor.c - World of Warcraft flavors */
+
+/* World of Warcraft keeps each client build in its own directory under the
  * installation root, and CurseForge identifies each with a
  * gameVersionTypeId.  Both tables below come out of the shipped client; see
  * docs/curseforge-api.org for which parts are observed and which inferred.
  */
 
-#include "wowam-flavor.h"
-#include "wowam-log.h"
+#include "wowam.h"
 
 #include <gio/gio.h>
 
@@ -316,12 +313,12 @@ wowam_flavor_resolve(
 
 	if (0 == matches->len) {
 		if (NULL != requested && '\0' != requested[0]) {
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 			            "no flavor matching '%s' under %s", requested, wow_path);
 		} else {
 			g_autofree gchar *known = wowam_flavor_known_directories();
 
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 			            "no World of Warcraft flavor directories under %s\n"
 			            "Expected one of: %s", wow_path, known);
 		}
@@ -342,7 +339,7 @@ wowam_flavor_resolve(
 			g_string_append(names, flavor->directory);
 		}
 
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_AMBIGUOUS,
 		            "several flavors installed (%s); pick one with --flavor",
 		            names->str);
 		return NULL;

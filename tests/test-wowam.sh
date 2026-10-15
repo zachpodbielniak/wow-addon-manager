@@ -3,6 +3,7 @@
 # test-wowam.sh - integration test for the wowam command line tool.
 #
 # Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # This program is free software: you can redistribute it and/or modify it
 # under the terms of the GNU Affero General Public License as published by the
@@ -20,6 +21,11 @@ set -o pipefail
 # CDPATH is set in interactive shells and makes `cd` echo the directory it
 # landed in, which would end up inside this substitution.  Clear it.
 REPO_ROOT="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The Makefile exports this so the suite follows the debug/release split; the
+# release directory is the default for a direct `bash tests/test-wowam.sh`.
+BUILD_DIR="${WOWAM_BUILD_DIR:-${REPO_ROOT}/build/release}"
+readonly BUILD_DIR
 readonly REPO_ROOT
 
 SANDBOX=''
@@ -326,7 +332,7 @@ setup_sandbox () {
 	export WOWAM_TEST_SSH_LOG="${SSH_LOG}"
 	export WOWAM_API_KEY='test-key'
 	export WOWAM_WOW_PATH="${WOW_DIR}"
-	export PATH="${SANDBOX}/bin:${REPO_ROOT}/build:${PATH}"
+	export PATH="${SANDBOX}/bin:${BUILD_DIR}:${PATH}"
 
 	mkdir -p -- "${XDG_CONFIG_HOME}" "${XDG_STATE_HOME}"
 }
@@ -895,9 +901,9 @@ main () {
 		command -v "${suite}" >/dev/null 2>&1 || bail "missing ${suite}"
 	done
 
-	if [[ ! -x ${REPO_ROOT}/build/wowam ]]
+	if [[ ! -x ${BUILD_DIR}/wowam ]]
 	then
-		bail 'build/wowam is missing; run make first'
+		bail "${BUILD_DIR}/wowam is missing; run make first"
 	fi
 
 	setup_sandbox

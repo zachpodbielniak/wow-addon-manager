@@ -1,13 +1,11 @@
-/* murmur2.c - CurseForge addon fingerprinting.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * CurseForge identifies an installed addon folder by hashing one of its files
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* wowam-murmur2.c - CurseForge addon fingerprinting */
+
+/* CurseForge identifies an installed addon folder by hashing one of its files
  * with MurmurHash2 and asking the server which project owns that hash.  Two
  * details differ from a textbook MurmurHash2 call:
  *
@@ -21,7 +19,7 @@
  * Appleby (public domain).
  */
 
-#include "murmur2.h"
+#include "wowam.h"
 
 #include <stdlib.h>
 #include <string.h>

@@ -1,22 +1,13 @@
-/* main.c - wowam, a World of Warcraft addon manager for the CurseForge API.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-#include "wowam-cmd.h"
-#include "wowam-log.h"
-#include "murmur2.h"
+/* main.c - wowam, a World of Warcraft addon manager for the CurseForge API */
+
+#include "wowam.h"
 
 #include <stdio.h>
-
-#ifndef WOWAM_VERSION
-#define WOWAM_VERSION "0.0.0-dev"
-#endif
 
 #define EXIT_OK             (0)
 #define EXIT_FAILED         (1)
@@ -207,7 +198,7 @@ print_license(void)
 		"%s is not affiliated with, endorsed by, or supported by Overwolf,\n"
 		"CurseForge or Blizzard Entertainment.  Use your own CurseForge Core\n"
 		"API key, obtained from %s.\n",
-		WOWAM_PROGRAM_NAME, WOWAM_VERSION, WOWAM_PROGRAM_NAME,
+		WOWAM_PROGRAM_NAME, wowam_get_version_string(), WOWAM_PROGRAM_NAME,
 		WOWAM_API_CONSOLE);
 }
 
@@ -262,7 +253,7 @@ main(
 	}
 
 	if (opt_version) {
-		g_print("%s %s\n", WOWAM_PROGRAM_NAME, WOWAM_VERSION);
+		g_print("%s %s\n", WOWAM_PROGRAM_NAME, wowam_get_version_string());
 		return EXIT_OK;
 	}
 

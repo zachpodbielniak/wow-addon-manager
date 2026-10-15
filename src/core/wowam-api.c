@@ -1,19 +1,16 @@
-/* wowam-api.c - the CurseForge Core API.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * Every endpoint here was observed in the shipped CurseForge client; see
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* wowam-api.c - the CurseForge Core API */
+
+/* Every endpoint here was observed in the shipped CurseForge client; see
  * docs/curseforge-api.org for which facts are observed, which are verified
  * against the live service, and which are inferred.
  */
 
-#include "wowam-api.h"
-#include "wowam-log.h"
+#include "wowam.h"
 
 #include <libsoup/soup.h>
 
@@ -43,7 +40,7 @@ wowam_api_new(
 		? base_url
 		: WOWAM_API_DEFAULT_BASE);
 	api->api_key = g_strdup(api_key);
-	api->user_agent = g_strdup_printf("%s/%s", WOWAM_PROGRAM_NAME, WOWAM_VERSION);
+	api->user_agent = g_strdup_printf("%s/%s", WOWAM_PROGRAM_NAME, wowam_get_version_string());
 
 	api->session = soup_session_new_with_options(
 		"user-agent", api->user_agent,
@@ -120,28 +117,28 @@ set_status_error(
 	switch (status) {
 	case SOUP_STATUS_UNAUTHORIZED:
 	case SOUP_STATUS_FORBIDDEN:
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_KEY_REJECTED,
 		            "CurseForge rejected the API key (HTTP %u).  Check it at %s",
 		            status, WOWAM_API_CONSOLE);
 		break;
 
 	case SOUP_STATUS_NOT_FOUND:
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "not found: %s /%s", method, path);
 		break;
 
 	case STATUS_TOO_MANY_REQUESTS:
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_BUSY,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_RATE_LIMITED,
 		            "rate limited by CurseForge (HTTP 429); wait and retry");
 		break;
 
 	case 0:
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_HOST_UNREACHABLE,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_UNREACHABLE,
 		            "could not reach %s", base_url);
 		break;
 
 	default:
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
 		            "%s /%s failed with HTTP %u", method, path, status);
 		break;
 	}
@@ -168,7 +165,7 @@ send_request(
 
 		message = soup_message_new(method, url);
 		if (NULL == message) {
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
 			            "malformed request URL: %s", url);
 			return NULL;
 		}
@@ -297,7 +294,7 @@ wowam_api_download(
 
 	message = soup_message_new(SOUP_METHOD_GET, url);
 	if (NULL == message) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
 		            "malformed download URL: %s", url);
 		return FALSE;
 	}
@@ -318,7 +315,7 @@ wowam_api_download(
 
 	status = soup_message_get_status(message);
 	if (!SOUP_STATUS_IS_SUCCESSFUL(status)) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
 		            "download failed with HTTP %u: %s", status, url);
 		return FALSE;
 	}

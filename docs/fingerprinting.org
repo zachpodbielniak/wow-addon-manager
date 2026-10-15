@@ -33,7 +33,7 @@ folder_fingerprint = murmur2( "".join(decimal(sorted(file_hashes))), seed=1 )
 
 Sorting is why the result does not depend on directory iteration order. Unsigned is load-bearing: half of all hashes exceed 2^31, and sorting them as signed integers puts those first and produces a different answer.
 
-=wowam_murmur2_combine()= in =src/murmur2.c= is this fold, and =tests/test-murmur2.c= pins it to eight fingerprints published by CurseForge.
+=wowam_murmur2_combine()= in =src/core/wowam-murmur2.c= is this fold, and =tests/test-murmur2.c= pins it to eight fingerprints published by CurseForge.
 
 ** Which files contribute
 

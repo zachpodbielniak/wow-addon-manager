@@ -1,20 +1,18 @@
-/* test-murmur2.c - GTest suite for the CurseForge fingerprint helper.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * The expected hashes below were produced by transcribing the MurmurHash2
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* test-murmur2.c - GTest suite for the CurseForge fingerprint helper */
+
+/* The expected hashes below were produced by transcribing the MurmurHash2
  * reference a second time, independently, in Python and comparing the two
  * implementations; they are regression anchors, not values published by
  * CurseForge.  See docs/fingerprinting.org for how to validate them against
  * the live API.
  */
 
-#include "murmur2.h"
+#include "wowam.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -202,7 +200,6 @@ test_hash_is_deterministic(void)
 		                 wowam_murmur2_hash(buffer, i, WOWAM_FINGERPRINT_SEED));
 	}
 }
-
 
 /* Real values published by CurseForge, collected from the modules array of a
  * file record and verified against the file's own contents.  These are the

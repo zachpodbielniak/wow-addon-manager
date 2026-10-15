@@ -1,21 +1,18 @@
-/* wowam-state.c - configuration and the per-flavor addon record.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * Both files are YAML, which is a deliberate choice rather than a
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* wowam-state.c - configuration and the per-flavor addon record */
+
+/* Both files are YAML, which is a deliberate choice rather than a
  * convenience: when wowam gets something wrong, the state is the thing you
  * want to fix in an editor.  Reading goes through libyaml; writing is done
  * by hand, because the document shape is fixed and emitting it directly
  * keeps the output in the layout a person would have written.
  */
 
-#include "wowam-state.h"
-#include "wowam-log.h"
+#include "wowam.h"
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -102,7 +99,7 @@ yaml_parse_file(
 	if (!yaml_parser_initialize(parser)) {
 		(void)fclose(*handle);
 		*handle = NULL;
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_GENERAL,
 		            "could not start the YAML parser");
 		return FALSE;
 	}
@@ -139,7 +136,7 @@ wowam_config_load(
 
 	while (!done) {
 		if (!yaml_parser_parse(&parser, &event)) {
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_CONFIG_PARSE,
 			            "%s is not valid YAML", path);
 			yaml_parser_delete(&parser);
 			(void)fclose(handle);
@@ -372,7 +369,7 @@ wowam_state_load(
 
 	while (!done) {
 		if (!yaml_parser_parse(&parser, &event)) {
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_CONFIG_PARSE,
 			            "%s is not valid YAML", path);
 			yaml_parser_delete(&parser);
 			(void)fclose(handle);

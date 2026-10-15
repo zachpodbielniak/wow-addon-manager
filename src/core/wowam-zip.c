@@ -1,13 +1,11 @@
-/* wowam-zip.c - reading addon archives.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * A ZIP reader rather than a dependency on libarchive, for two reasons: zlib
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* wowam-zip.c - reading addon archives */
+
+/* A ZIP reader rather than a dependency on libarchive, for two reasons: zlib
  * is the only thing needed to inflate a deflate stream, and the path
  * validation that keeps an archive from writing outside Interface/AddOns has
  * to happen here, before extraction, rather than being delegated.
@@ -16,7 +14,7 @@
  * entries, read through the central directory, with Zip64 sizes honoured.
  */
 
-#include "wowam-zip.h"
+#include "wowam.h"
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -106,7 +104,7 @@ find_end_record(
 	gsize i;
 
 	if (zip->length < END_OF_DIRECTORY_SIZE) {
-		g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 		            "%s is too small to be a zip archive", zip->path);
 		return FALSE;
 	}
@@ -125,7 +123,7 @@ find_end_record(
 		}
 	}
 
-	g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+	g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 	            "%s has no zip central directory", zip->path);
 	return FALSE;
 }
@@ -231,7 +229,7 @@ read_central_directory(
 	directory_offset = read_u32(zip->data + end_offset + 16);
 
 	if (!apply_zip64(zip, end_offset, &entry_count, &directory_offset)) {
-		g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 		            "%s has a malformed zip64 directory", zip->path);
 		return FALSE;
 	}
@@ -248,13 +246,13 @@ read_central_directory(
 		const gchar *name;
 
 		if (cursor + CENTRAL_ENTRY_SIZE > zip->length) {
-			g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 			            "%s has a truncated central directory", zip->path);
 			return FALSE;
 		}
 
 		if (SIGNATURE_CENTRAL_DIRECTORY != read_u32(zip->data + cursor)) {
-			g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 			            "%s has a corrupt central directory entry", zip->path);
 			return FALSE;
 		}
@@ -265,7 +263,7 @@ read_central_directory(
 
 		if (cursor + CENTRAL_ENTRY_SIZE + name_length + extra_length
 		    + comment_length > zip->length) {
-			g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 			            "%s has a truncated central directory", zip->path);
 			return FALSE;
 		}
@@ -409,7 +407,7 @@ wowam_zip_validate_paths(
 		const WowamZipEntry *entry = g_ptr_array_index(zip->entries, i);
 
 		if (path_escapes(entry->name)) {
-			g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 			            "refusing archive with unsafe path: %s", entry->name);
 			return FALSE;
 		}
@@ -474,14 +472,14 @@ extract_entry_data(
 	int status;
 
 	if (entry->local_offset + LOCAL_HEADER_SIZE > zip->length) {
-		g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 		            "%s: entry %s points past the end", zip->path, entry->name);
 		return FALSE;
 	}
 
 	source = zip->data + entry->local_offset;
 	if (SIGNATURE_LOCAL_HEADER != read_u32(source)) {
-		g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 		            "%s: entry %s has no local header", zip->path, entry->name);
 		return FALSE;
 	}
@@ -491,7 +489,7 @@ extract_entry_data(
 	data_offset = entry->local_offset + LOCAL_HEADER_SIZE + name_length + extra_length;
 
 	if (data_offset + entry->compressed_size > zip->length) {
-		g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 		            "%s: entry %s is truncated", zip->path, entry->name);
 		return FALSE;
 	}
@@ -513,7 +511,7 @@ extract_entry_data(
 		/* A negative window size selects raw deflate, which is what a zip
 		 * member holds: there is no zlib wrapper around it. */
 		if (Z_OK != inflateInit2(&stream, -MAX_WBITS)) {
-			g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 			            "could not start decompression for %s", entry->name);
 			return FALSE;
 		}
@@ -531,7 +529,7 @@ extract_entry_data(
 
 			if (Z_OK != status && Z_STREAM_END != status && Z_BUF_ERROR != status) {
 				inflateEnd(&stream);
-				g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+				g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 				            "%s: entry %s is corrupt", zip->path, entry->name);
 				return FALSE;
 			}
@@ -559,7 +557,7 @@ extract_entry_data(
 
 		inflateEnd(&stream);
 	} else {
-		g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
 		            "%s: entry %s uses unsupported compression method %u",
 		            zip->path, entry->name, (guint)entry->method);
 		return FALSE;
@@ -568,7 +566,7 @@ extract_entry_data(
 	/* The stored CRC is the only integrity check a zip member carries, and a
 	 * silently truncated addon is worse than a failed install. */
 	if (running_crc != entry->crc32) {
-		g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_CHECKSUM,
 		            "%s: entry %s failed its checksum", zip->path, entry->name);
 		return FALSE;
 	}

@@ -1,21 +1,22 @@
-/* wowam-fs.h - filesystem access, local or over ssh.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
+/* wowam-fs.h - filesystem access, local or over ssh */
 
 #ifndef WOWAM_FS_H
 #define WOWAM_FS_H
 
+#if !defined(WOWAM_INSIDE) && !defined(WOWAM_COMPILATION)
+#error "Only <wowam.h> can be included directly."
+#endif
+
 #include <glib.h>
 
-G_BEGIN_DECLS
+#include "wowam-types.h"
 
-typedef struct _WowamFs WowamFs;
+G_BEGIN_DECLS
 
 /* Opens access to the machine holding the installation.  @host is NULL or
  * empty for this one; otherwise it is an ssh destination and a shared

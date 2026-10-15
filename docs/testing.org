@@ -34,7 +34,7 @@ Three binaries, 39 GTest cases, all valgrind-clean.
 
 ** tests/test-murmur2.c
 
-20 cases over =src/murmur2.c=, in three groups.
+20 cases over =src/core/wowam-murmur2.c=, in three groups.
 
 The hash: the derivable empty-input vector, known vectors covering the body loop and each tail length, the normalisation byte set in both directions, fingerprint invariance across line endings and indentation, the file helper against in-memory hashing, a missing-file error path, and a determinism sweep over every length from 0 to 1024.
 
@@ -46,17 +46,17 @@ Where the expected values came from, and what they do and do not prove, is in [[
 
 ** tests/test-state.c
 
-12 cases over =src/wowam-state.c=: configuration reading, including a key in the bcrypt format CurseForge issues and an empty value meaning "not set"; a rejection for malformed YAML; per-machine state path scoping, including an ssh destination with a port and a path in it, which must not escape =hosts/=; a full state round trip; a round trip of folder names chosen to break a naive YAML writer - leading =!=, embedded colons, hashes and quotes, a bare number, the word =true=, a leading dash, a trailing space, a backslash; lookup by key and by project id; folder ownership; replacement on reinstall; a missing file loading as empty; and a hand-written file, because editing one is a supported way to fix things.
+12 cases over =src/core/wowam-state.c=: configuration reading, including a key in the bcrypt format CurseForge issues and an empty value meaning "not set"; a rejection for malformed YAML; per-machine state path scoping, including an ssh destination with a port and a path in it, which must not escape =hosts/=; a full state round trip; a round trip of folder names chosen to break a naive YAML writer - leading =!=, embedded colons, hashes and quotes, a bare number, the word =true=, a leading dash, a trailing space, a backslash; lookup by key and by project id; folder ownership; replacement on reinstall; a missing file loading as empty; and a hand-written file, because editing one is a supported way to fix things.
 
 ** tests/test-zip.c
 
-7 cases over =src/wowam-zip.c=. The fixtures are archives built by hand with the stored method, which keeps them readable and exercises the central directory walk, the folder list, extraction into nested directories, and CRC verification - with one archive deliberately given a wrong checksum. Five unsafe-path shapes are each refused twice, once by the validator and once by extraction, so neither relies on the other having been called: =../=, a nested =../..=, an absolute path, a backslash separator and a drive letter. Rubbish input and a missing file round it out.
+7 cases over =src/core/wowam-zip.c=. The fixtures are archives built by hand with the stored method, which keeps them readable and exercises the central directory walk, the folder list, extraction into nested directories, and CRC verification - with one archive deliberately given a wrong checksum. Five unsafe-path shapes are each refused twice, once by the validator and once by extraction, so neither relies on the other having been called: =../=, a nested =../..=, an absolute path, a backslash separator and a drive letter. Rubbish input and a missing file round it out.
 
 The deflate path is not covered here; the integration suite's mock server produces compressed archives, so it is covered there.
 
 * The integration suite
 
-=tests/test-wowam.sh= drives the real =build/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 136 assertions across 26 groups, covering both the local and the SSH code paths.
+=tests/test-wowam.sh= drives the real =build/release/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 136 assertions across 26 groups, covering both the local and the SSH code paths.
 
 It predates the rewrite from Bash to C and passed unaltered afterwards, apart from the four lines that used to invoke the separate fingerprint helper. That is the main evidence that the rewrite kept the same behaviour.
 
@@ -149,7 +149,7 @@ What it does not cover is anything specific to a real connection: authentication
 
 ** The second hash implementation
 
-The mock has its own MurmurHash2, its own whitespace normalisation and its own fold, transcribed independently of =src/murmur2.c=. This is deliberate. It derives each module's fingerprint from the bytes it generated, and =wowam adopt= computes the same value locally with the C helper; a match means the two implementations agree on real file contents through the real code path.
+The mock has its own MurmurHash2, its own whitespace normalisation and its own fold, transcribed independently of =src/core/wowam-murmur2.c=. This is deliberate. It derives each module's fingerprint from the bytes it generated, and =wowam adopt= computes the same value locally with the C helper; a match means the two implementations agree on real file contents through the real code path.
 
 Each generated addon folder holds a =.toc= that lists its =.lua=, so both candidate file-set rules select the same two files and both can be compared against the same expected value.
 

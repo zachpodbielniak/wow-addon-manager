@@ -1,0 +1,108 @@
+#+title: Building wow-addon-manager
+#+description: Build options, dependencies, targets and verification
+#+authors: Zach Podbielniak
+#+categories: wow, addons, build, make
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.2.0
+
+* Quick start
+
+#+begin_src sh
+make
+make tests
+sudo make install            # or: make install PREFIX=$HOME/.local
+#+end_src
+
+=make help= lists every target; =make show-config= prints the resolved configuration; =make check-deps= reports which dependencies are present.
+
+* Dependencies
+
+=make print-deps= prints the Fedora package names. Installation is deliberately not automated: on an immutable host the packages belong in the image build, not in a =dnf= call from a Makefile.
+
+#+begin_src text
+# Tools
+gcc make pkgconf-pkg-config
+
+# Build
+glibc-devel glib2-devel libsoup3-devel json-glib-devel libyaml-devel zlib-ng-compat-devel
+
+# Runtime
+glib-networking
+
+# Tests
+ShellCheck python3
+#+end_src
+
+=glib-networking= is easy to overlook. It supplies GIO's TLS backend as a dynamically loaded module, so without it every https request fails at the handshake rather than at link time. =make check-deps= looks for it explicitly for that reason.
+
+* The three-file build system
+
+| File | Holds |
+|------+-------|
+| =config.mk= | Project identity, installation paths, feature and sanitizer toggles, warning set, dependency list, derived flags |
+| =rules.mk= | Pattern rules for compiling and linking, generated-file recipes, clean and install rules |
+| =Makefile= | Explicit source lists and the high-level targets |
+
+Source lists are explicit rather than globbed. A stale glob silently drops a file from the link and the failure surfaces far from its cause.
+
+* Build options
+
+| Option | Effect |
+|--------+--------|
+| =DEBUG=1= | =-g3 -O0=, output under =build/debug/= |
+| =ASAN=1= | AddressSanitizer; most useful with =DEBUG=1= |
+| =UBSAN=1= | UndefinedBehaviorSanitizer |
+| =STATIC=1= | Link statically whatever has an archive installed |
+| =PREFIX= | Installation prefix, default =/usr/local= |
+
+Debug and release builds have separate object and output directories, so switching between them does not silently reuse objects compiled with different flags.
+
+=make clean= removes the current build type; =make clean-all= removes both. Run clean and build sequentially - =make clean all= in that order, never =make -j clean all=, which races the removal against the compile.
+
+** On static linking
+
+A fully static build is not available from Fedora packages. =libsoup3=, =json-glib= and =libyaml= ship no =.a=, and linking a static GLib beside those dynamic libraries would put two GLib copies - and two GType registries - in one process. GIO also loads its TLS backend as a dynamically opened module, so even a static GLib would pull a second one in at runtime.
+
+=STATIC=1= therefore probes for archives with =gcc -print-file-name= and links only what it finds, which on a stock Fedora install is libgcc. It does not fail on a machine where a =-static= package is absent. The packages that do ship archives, should that change upstream, are =glib2-static=, =pcre2-static=, =zlib-ng-compat-static= and =glibc-static=.
+
+* Layout
+
+#+begin_example
+src/wowam.h               umbrella header; the only one a consumer includes
+src/wowam-types.h         forward declarations for every core type
+src/wowam-error.h         the WOWAM_ERROR domain and its codes
+src/wowam-types.c         error quark and version accessors
+src/wowam-version.h.in    template; the build generates wowam-version.h
+src/main.c                the command line, and nothing else
+src/core/                 every reusable operation
+tests/                    GTest suites, the mock API, the integration suite
+docs/                     org documentation
+#+end_example
+
+Everything in =src/core/= plus =src/wowam-types.c= compiles into =libwowam-core.a=, an internal static archive. =src/main.c= and each test binary link that same archive, so a test exercises the code the binary runs.
+
+The archive is deliberately not installed, and there is no shared library, pkg-config file or GIR. Nothing consumes wowam as a library; an exported ABI that no one uses is a maintenance liability rather than a feature. If an in-process consumer ever appears, the library/CLI split is already in place and only the install rules and a =.pc.in= would need adding.
+
+* Generated files
+
+=src/wowam-version.h= is generated from =src/wowam-version.h.in= and =config.mk=, and depends on both. Every object that reaches it through the umbrella header lists it as a prerequisite, so a parallel build cannot compile before =sed= has run. =make clean= removes it.
+
+The version therefore has exactly one source of truth. =config.mk= holds the numbers, the header exposes them as macros, =wowam_get_version_string()= returns the string, and =wowam --version= prints that - so the build system and the binary cannot disagree.
+
+* Warnings
+
+The warning set is in =config.mk= and includes =-Werror=. Every selected target must build warning-free. Fix the cause rather than lowering a flag: an unused callback parameter gets =(void)param=, not =-Wno-unused-parameter=.
+
+=-pedantic= is deliberately absent. GLib's own headers use C99 variadic macros and trailing enum commas, so it would fail on =glib.h= rather than on anything in this tree.
+
+* Verification
+
+#+begin_src sh
+make clean-all && make tests      # the full gate
+make unit-tests                   # ShellCheck plus the GTest suites
+make integration-tests            # the end-to-end suite against a mock API
+make valgrind                     # the GTest suites under valgrind
+#+end_src
+
+=make tests= both builds and runs; =make test= is an alias, so either spelling works. See [[file:testing.org][testing.org]] for what each suite covers and what was checked by hand against a real installation.

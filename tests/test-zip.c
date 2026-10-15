@@ -1,19 +1,17 @@
-/* test-zip.c - GTest suite for the addon archive reader.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * The archives here are built by hand with the stored method, which keeps
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* test-zip.c - GTest suite for the addon archive reader */
+
+/* The archives here are built by hand with the stored method, which keeps
  * the fixtures readable and exercises the central directory walk, the path
  * checks and the CRC verification.  The deflate path is covered by the
  * integration suite, whose mock server produces compressed archives.
  */
 
-#include "wowam-zip.h"
+#include "wowam.h"
 
 #include <glib/gstdio.h>
 #include <zlib.h>

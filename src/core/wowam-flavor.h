@@ -1,19 +1,21 @@
-/* wowam-flavor.h - World of Warcraft flavors.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
+/* wowam-flavor.h - World of Warcraft flavors */
 
 #ifndef WOWAM_FLAVOR_H
 #define WOWAM_FLAVOR_H
 
-#include "wowam-fs.h"
+#if !defined(WOWAM_INSIDE) && !defined(WOWAM_COMPILATION)
+#error "Only <wowam.h> can be included directly."
+#endif
 
 #include <glib.h>
+
+#include "wowam-types.h"
+#include "core/wowam-fs.h"
 
 G_BEGIN_DECLS
 
@@ -24,7 +26,7 @@ G_BEGIN_DECLS
 /* Name of the per-flavor marker file, from the agent's kWoWFlavorInfoFile. */
 #define WOWAM_FLAVOR_INFO_FILE  ".flavor.info"
 
-typedef struct {
+struct _WowamFlavor {
 	gchar      *directory;     /* _retail_, _classic_era_, ... */
 	gchar      *key;           /* retail, classic_era, ... or NULL */
 	gchar      *product;       /* .flavor.info product code, or NULL */
@@ -32,7 +34,7 @@ typedef struct {
 	gboolean    known;
 	gboolean    ambiguous;     /* directory reused across expansions */
 	gboolean    from_product;  /* key came from .flavor.info, not the name */
-} WowamFlavor;
+};
 
 void
 wowam_flavor_free(

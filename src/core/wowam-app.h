@@ -1,26 +1,28 @@
-/* wowam-app.h - run state shared by every command.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
+/* wowam-app.h - run state shared by every command */
 
 #ifndef WOWAM_APP_H
 #define WOWAM_APP_H
 
-#include "wowam-api.h"
-#include "wowam-flavor.h"
-#include "wowam-fs.h"
-#include "wowam-state.h"
+#if !defined(WOWAM_INSIDE) && !defined(WOWAM_COMPILATION)
+#error "Only <wowam.h> can be included directly."
+#endif
 
 #include <glib.h>
 
+#include "wowam-types.h"
+#include "core/wowam-api.h"
+#include "core/wowam-flavor.h"
+#include "core/wowam-fs.h"
+#include "core/wowam-state.h"
+
 G_BEGIN_DECLS
 
-typedef struct {
+struct _WowamApp {
 	/* As given on the command line.  Empty strings mean "not given", so
 	 * that an option can override a configuration file entry. */
 	gchar      *opt_host;
@@ -53,7 +55,7 @@ typedef struct {
 	WowamFs     *fs;
 	WowamApi    *api;
 	WowamState  *state;
-} WowamApp;
+};
 
 gboolean
 wowam_app_init(

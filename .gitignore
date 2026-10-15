@@ -1,6 +1,9 @@
 # Build output
 /build/
 
+# Generated from src/wowam-version.h.in by the build
+/src/wowam-version.h
+
 # Editor and tooling droppings
 *~
 \#*\#

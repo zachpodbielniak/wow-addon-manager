@@ -1,43 +1,88 @@
-# config.mk - build configuration for wow-addon-manager.
+# config.mk - wow-addon-manager Configuration
+# World of Warcraft addon management over the CurseForge API
 #
-# Override anything here on the command line, e.g.
-#   make PREFIX=$HOME/.local all
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file contains all configurable build options.
+# Override any variable on the command line:
+#   make DEBUG=1
+#   make PREFIX=$HOME/.local
 
-PROJECT		:= wow-addon-manager
-VERSION		:= 0.2.0
+# ── Project info ──────────────────────────────────────────────────────
+PROJECT_NAME := wowam
+VERSION_MAJOR := 0
+VERSION_MINOR := 2
+VERSION_MICRO := 0
+VERSION := $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
+API_VERSION := 0.2
 
-# Installation layout.
-PREFIX		?= /usr/local
-BINDIR		?= $(PREFIX)/bin
-DATADIR		?= $(PREFIX)/share
-DOCDIR		?= $(DATADIR)/doc/$(PROJECT)
+# Git SHA for version traceability
+GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+GIT_DIRTY := $(shell git diff --quiet 2>/dev/null || echo "-UNSTAGED")
+VERSION_FULL := $(VERSION)-$(GIT_SHA)$(GIT_DIRTY)
 
-# Toolchain.
-CC		?= gcc
-INSTALL		?= install
-PKG_CONFIG	?= pkg-config
-SHELLCHECK	?= shellcheck
+# ── Installation directories ─────────────────────────────────────────
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
 
-# Dependencies.  libsoup for HTTP, json-glib for the API's responses, libyaml
-# for the configuration and state files, zlib for addon archives.
-PKGS		:= \
-	glib-2.0 \
-	gobject-2.0 \
-	gio-2.0 \
-	libsoup-3.0 \
-	json-glib-1.0 \
-	yaml-0.1 \
-	zlib
+# Auto-detect lib vs lib64 for 64-bit systems (Fedora, RHEL, SUSE, etc.)
+LIBDIR_SUFFIX := $(shell if [ -d /usr/lib64 ]; then echo lib64; else echo lib; fi)
+LIBDIR ?= $(PREFIX)/$(LIBDIR_SUFFIX)
 
-PKG_CFLAGS	:= $(shell $(PKG_CONFIG) --cflags $(PKGS))
-PKG_LIBS	:= $(shell $(PKG_CONFIG) --libs $(PKGS))
+INCLUDEDIR ?= $(PREFIX)/include
+DATADIR ?= $(PREFIX)/share
+SYSCONFDIR ?= /etc
+DOCDIR ?= $(DATADIR)/doc/wow-addon-manager
 
-# gnu89 throughout.  -pedantic is deliberately absent: GLib's own headers use
-# C99 variadic macros and trailing enum commas, so it would fail on glib.h
-# rather than on anything in this tree.
-STD		:= -std=gnu89
+# ── Build directories ────────────────────────────────────────────────
+BUILDDIR := build
+OBJDIR_DEBUG := $(BUILDDIR)/debug/obj
+OBJDIR_RELEASE := $(BUILDDIR)/release/obj
+BINDIR_DEBUG := $(BUILDDIR)/debug
+BINDIR_RELEASE := $(BUILDDIR)/release
 
-WARNINGS	:= \
+# ── Build options (0 or 1) ───────────────────────────────────────────
+DEBUG ?= 0
+ASAN ?= 0
+UBSAN ?= 0
+BUILD_TESTS ?= 1
+
+# Link statically whatever has an archive installed.  A fully static build is
+# not available from Fedora packages: libsoup3, json-glib and libyaml ship no
+# .a, and a static GLib beside those dynamic libraries would put two GLib
+# copies - and two GType registries - in one process.  GIO also loads its TLS
+# backend as a dynamically opened module.  See README.org.
+STATIC ?= 0
+
+# Select build directories based on DEBUG
+ifeq ($(DEBUG),1)
+    OBJDIR := $(OBJDIR_DEBUG)
+    OUTDIR := $(BINDIR_DEBUG)
+    BUILD_TYPE := debug
+else
+    OBJDIR := $(OBJDIR_RELEASE)
+    OUTDIR := $(BINDIR_RELEASE)
+    BUILD_TYPE := release
+endif
+
+# ── Compiler and tools ───────────────────────────────────────────────
+CC := gcc
+AR := ar
+PKG_CONFIG ?= pkg-config
+INSTALL := install
+INSTALL_PROGRAM := $(INSTALL) -m 755
+INSTALL_DATA := $(INSTALL) -m 644
+MKDIR_P := mkdir -p
+SHELLCHECK ?= shellcheck
+VALGRIND ?= valgrind
+
+# ── C standard and warnings ─────────────────────────────────────────
+# -pedantic is deliberately absent: GLib's own headers use C99 variadic
+# macros and trailing enum commas, so it would fail on glib.h rather than on
+# anything in this tree.
+CSTD := -std=gnu89
+WARNINGS := \
 	-Wall \
 	-Wextra \
 	-Werror \
@@ -54,84 +99,128 @@ WARNINGS	:= \
 	-Wswitch-enum \
 	-Wvla
 
-OPTIMIZE	?= -O2
-DEBUG		?= -g3
+# ── Base compiler flags ──────────────────────────────────────────────
+CFLAGS_BASE := $(CSTD) $(WARNINGS)
+CFLAGS_BASE += -fPIC
+CFLAGS_BASE += -DWOWAM_COMPILATION
+CFLAGS_BASE += -DWOWAM_VERSION_FULL=\"$(VERSION_FULL)\"
+CFLAGS_BASE += -DG_LOG_DOMAIN=\"Wowam\"
 
-HARDENING	:= \
-	-D_FORTIFY_SOURCE=3 \
-	-fstack-protector-strong \
-	-fno-strict-aliasing
+# ── Debug/Release flags ──────────────────────────────────────────────
+ifeq ($(DEBUG),1)
+    CFLAGS_BUILD := -g3 -O0 -DDEBUG
+else
+    CFLAGS_BUILD := -O2 -g -DNDEBUG
+    # _FORTIFY_SOURCE needs an optimizing build to see through to the buffer
+    # sizes it checks, and warns if asked for at -O0, so it is release only.
+    CFLAGS_BUILD += -D_FORTIFY_SOURCE=3
+endif
 
-# STATIC=1 links statically whatever has an archive on the system, and only
-# that: it probes rather than assumes, so it does not fail on a machine where
-# a -static package is absent.
-#
-# A fully static build is not available from Fedora packages.  libsoup3,
-# json-glib and libyaml ship no .a, and linking a static GLib alongside those
-# dynamic libraries would put two GLib copies - and two GType registries - in
-# one process.  TLS makes it worse: GIO loads its backend as a dynamically
-# opened module, so even a static GLib pulls a second one in at runtime.
-#
-# The packages that do ship archives, should that ever change upstream:
-#   glib2-static pcre2-static zlib-ng-compat-static glibc-static
-STATIC		?= 0
-STATIC_LIBS	:=
+# These hold for both build types.
+CFLAGS_BUILD += -fstack-protector-strong -fno-strict-aliasing
+
+# AddressSanitizer (most useful with DEBUG=1)
+ifeq ($(ASAN),1)
+    CFLAGS_BUILD += -fsanitize=address -fno-omit-frame-pointer
+    LDFLAGS_ASAN := -fsanitize=address
+endif
+
+# UndefinedBehaviorSanitizer
+ifeq ($(UBSAN),1)
+    CFLAGS_BUILD += -fsanitize=undefined
+    LDFLAGS_UBSAN := -fsanitize=undefined
+endif
+
+# ── Dependencies (pkg-config) ────────────────────────────────────────
+# libsoup for HTTP, json-glib for the API's responses, libyaml for the
+# configuration and state files, zlib for addon archives.
+DEPS_REQUIRED := \
+	glib-2.0 \
+	gobject-2.0 \
+	gio-2.0 \
+	libsoup-3.0 \
+	json-glib-1.0 \
+	yaml-0.1 \
+	zlib
+
+# Check for required dependencies
+define check_dep
+$(if $(shell $(PKG_CONFIG) --exists $(1) && echo yes),,$(error Missing dependency: $(1)))
+endef
+
+CFLAGS_DEPS := $(shell $(PKG_CONFIG) --cflags $(DEPS_REQUIRED) 2>/dev/null)
+LDFLAGS_DEPS := $(shell $(PKG_CONFIG) --libs $(DEPS_REQUIRED) 2>/dev/null)
+
+# ── Include paths ────────────────────────────────────────────────────
+CFLAGS_INC := -I. -Isrc
+
+# ── Combine all CFLAGS ───────────────────────────────────────────────
+CFLAGS := $(CFLAGS_BASE) $(CFLAGS_BUILD) $(CFLAGS_INC) $(CFLAGS_DEPS)
+
+# ── Static linking selection ─────────────────────────────────────────
+STATIC_LIBS :=
 
 ifeq ($(STATIC),1)
 # gcc prints the bare name back when it cannot find an archive, so a wildcard
 # on the result is a reliable existence test.
-ZLIB_ARCHIVE	:= $(shell $(CC) -print-file-name=libz.a)
+ZLIB_ARCHIVE := $(shell $(CC) -print-file-name=libz.a)
 
 ifneq ($(wildcard $(ZLIB_ARCHIVE)),)
-STATIC_LIBS	+= -Wl,-Bstatic -lz -Wl,-Bdynamic
+STATIC_LIBS += -Wl,-Bstatic -lz -Wl,-Bdynamic
+endif
 endif
 
-STATIC_FLAGS	:= -static-libgcc $(STATIC_LIBS)
-else
-STATIC_FLAGS	:= -static-libgcc
-endif
+# ── Linker flags ─────────────────────────────────────────────────────
+LDFLAGS := -Wl,-z,relro -Wl,-z,now -static-libgcc $(STATIC_LIBS)
+LDFLAGS += $(LDFLAGS_ASAN) $(LDFLAGS_UBSAN)
 
-CPPFLAGS	+= -I$(SRCDIR) -DWOWAM_VERSION='"$(VERSION)"'
-CFLAGS		+= $(STD) $(WARNINGS) $(OPTIMIZE) $(DEBUG) $(HARDENING) $(PKG_CFLAGS)
-LDFLAGS		+= -Wl,-z,relro -Wl,-z,now $(STATIC_FLAGS)
-LDLIBS		+= $(PKG_LIBS)
+# ── Library name ─────────────────────────────────────────────────────
+# An internal static archive, not an installed library: every reusable
+# operation lives here so that src/main.c and the test binaries link the same
+# objects.  No shared library, pkg-config file or GIR is produced, because
+# nothing consumes wowam as a library and an unused ABI is a liability.
+LIB_NAME := wowam-core
+LIB_STATIC := lib$(LIB_NAME).a
 
-# Layout.
-SRCDIR		:= src
-TESTDIR		:= tests
-BUILDDIR	:= build
-OBJDIR		:= $(BUILDDIR)/obj
+# ── Test framework ───────────────────────────────────────────────────
+TEST_CFLAGS := $(CFLAGS)
+TEST_LDFLAGS := $(LDFLAGS) $(LDFLAGS_DEPS)
 
-# The library half: everything except the command line entry point, so the
-# tests can link against it.
-LIB_SOURCES	:= \
-	$(SRCDIR)/murmur2.c \
-	$(SRCDIR)/wowam-api.c \
-	$(SRCDIR)/wowam-app.c \
-	$(SRCDIR)/wowam-cmd.c \
-	$(SRCDIR)/wowam-flavor.c \
-	$(SRCDIR)/wowam-fs.c \
-	$(SRCDIR)/wowam-log.c \
-	$(SRCDIR)/wowam-state.c \
-	$(SRCDIR)/wowam-zip.c
+# ── Print configuration ──────────────────────────────────────────────
+.PHONY: show-config
+show-config:
+	@echo "$(PROJECT_NAME) Build Configuration"
+	@echo "========================"
+	@echo "Version:        $(VERSION_FULL)"
+	@echo "API Version:    $(API_VERSION)"
+	@echo "Build type:     $(BUILD_TYPE)"
+	@echo "Compiler:       $(CC)"
+	@echo "CFLAGS:         $(CFLAGS)"
+	@echo "LDFLAGS:        $(LDFLAGS) $(LDFLAGS_DEPS)"
+	@echo "PREFIX:         $(PREFIX)"
+	@echo "BINDIR:         $(BINDIR)"
+	@echo "DEBUG:          $(DEBUG)"
+	@echo "ASAN:           $(ASAN)"
+	@echo "UBSAN:          $(UBSAN)"
+	@echo "STATIC:         $(STATIC)"
+	@echo "BUILD_TESTS:    $(BUILD_TESTS)"
 
-LIB_OBJECTS	:= $(LIB_SOURCES:$(SRCDIR)/%.c=$(OBJDIR)/%.o)
+# Report Fedora dependencies; installation belongs to the host/image workflow.
+FEDORA_DEPS_TOOLS := gcc make pkgconf-pkg-config
+FEDORA_DEPS_REQUIRED := \
+	glibc-devel \
+	glib2-devel \
+	libsoup3-devel \
+	json-glib-devel \
+	libyaml-devel \
+	zlib-ng-compat-devel
+FEDORA_DEPS_RUNTIME := glib-networking
+FEDORA_DEPS_TESTS := ShellCheck python3
 
-PROGRAM		:= $(BUILDDIR)/wowam
-PROGRAM_SOURCES	:= $(SRCDIR)/main.c
-PROGRAM_OBJECTS	:= $(PROGRAM_SOURCES:$(SRCDIR)/%.c=$(OBJDIR)/%.o)
+.PHONY: print-deps install-deps
+print-deps:
+	@echo "$(FEDORA_DEPS_TOOLS) $(FEDORA_DEPS_REQUIRED) $(FEDORA_DEPS_RUNTIME) $(FEDORA_DEPS_TESTS)"
 
-TEST_SOURCES	:= \
-	$(TESTDIR)/test-murmur2.c \
-	$(TESTDIR)/test-state.c \
-	$(TESTDIR)/test-zip.c
-
-TEST_BINARIES	:= $(TEST_SOURCES:$(TESTDIR)/%.c=$(BUILDDIR)/%)
-TEST_OBJECTS	:= $(TEST_SOURCES:$(TESTDIR)/%.c=$(OBJDIR)/%.o)
-
-INTEGRATION	:= $(TESTDIR)/test-wowam.sh
-MOCK_SERVER	:= $(TESTDIR)/mock-curseforge.py
-LINT_SCRIPTS	:= $(INTEGRATION)
-
-ALL_OBJECTS	:= $(LIB_OBJECTS) $(PROGRAM_OBJECTS) $(TEST_OBJECTS)
-DEPFILES	:= $(ALL_OBJECTS:.o=.d)
+# Backward-compatible reporting alias; never mutates the host.
+install-deps: print-deps
+	@echo "Add missing packages through the authorized image-build workflow."

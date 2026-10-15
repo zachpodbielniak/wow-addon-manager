@@ -11,18 +11,25 @@
 One binary. Each module owns one concern and depends only on the ones below it.
 
 #+begin_example
-src/main.c              Command line, dispatch, usage and licence text.
-src/wowam-cmd.c         The commands, and the install/update/adopt flows.
-src/wowam-app.c         Run state: option resolution in precedence order,
-                        and the lazy chain host -> path -> flavor -> state.
-src/wowam-api.c         CurseForge Core API over libsoup, plus the handful
-                        of json-glib accessors the responses need.
-src/wowam-state.c       Configuration and per-flavor state, YAML in and out.
-src/wowam-flavor.c      The flavor tables, .flavor.info, and resolution.
-src/wowam-fs.c          Filesystem access, local or over ssh.
-src/wowam-zip.c         Addon archives: central directory, CRC, path checks.
-src/murmur2.c           Fingerprinting: the hash, the fold, the file sets.
-src/wowam-log.c         say / debug / warn / error / confirm.
+src/wowam.h               Umbrella header; the only one an implementation
+                          unit includes, and the only one a consumer would.
+src/wowam-types.h         Forward declarations for every core type.
+src/wowam-error.h         The WOWAM_ERROR domain and its codes.
+src/wowam-types.c         Error quark and version accessors.
+src/wowam-version.h.in    Template; the build generates wowam-version.h.
+src/main.c                Command line, dispatch, usage and licence text.
+
+src/core/wowam-cmd.c      The commands, and the install/update/adopt flows.
+src/core/wowam-app.c      Run state: option resolution in precedence order,
+                          and the lazy chain host -> path -> flavor -> state.
+src/core/wowam-api.c      CurseForge Core API over libsoup, plus the handful
+                          of json-glib accessors the responses need.
+src/core/wowam-state.c    Configuration and per-flavor state, YAML in and out.
+src/core/wowam-flavor.c   The flavor tables, .flavor.info, and resolution.
+src/core/wowam-fs.c       Filesystem access, local or over ssh.
+src/core/wowam-zip.c      Addon archives: central directory, CRC, path checks.
+src/core/wowam-murmur2.c  Fingerprinting: the hash, the fold, the file sets.
+src/core/wowam-log.c      say / debug / warn / error / confirm.
 
 tests/test-murmur2.c      The hash, the fold, and the two file-set rules.
 tests/test-state.c        Config and state, including YAML round trips.
@@ -31,8 +38,16 @@ tests/mock-curseforge.py  Stand-in CurseForge API for the integration suite.
 tests/test-wowam.sh       Integration suite driving the real binary.
 #+end_example
 
-Everything but =main.c= builds into the object list the test binaries link
-against, so a unit test can reach any module directly.
+=src/core/= plus =src/wowam-types.c= compile into =libwowam-core.a=, an
+internal static archive. =src/main.c= and each test binary link that same
+archive, so a unit test reaches any module directly and exercises the code the
+binary runs. [[file:building.org][building.org]] explains why the archive is
+not installed.
+
+Implementation units include =src/wowam.h= and nothing else from this tree.
+The build defines =WOWAM_COMPILATION= once, which satisfies the =_INSIDE=
+guards on the individual headers, so a header cannot be included out of order
+by accident.
 
 * Why C, and why one binary
 
@@ -165,6 +180,8 @@ CurseForge's =modules= array names an addon's folders, but the archive is what a
 ** Nothing exits the process
 
 Every command returns a =gboolean= and sets a =GError=; =main= prints it and returns a status. No path calls =exit=, because the work directory holds the SSH control socket and a stray one makes the next run reuse a dead connection. That is also why =wowam_app_clear= runs on the failure path.
+
+Failures wowam decides on use the =WOWAM_ERROR= domain with a code from =WowamError=, grouped by subsystem: usage, configuration, API, resolution, remote, archives. Failures that originate inside GLib keep their own domain, so a failed =g_file_get_contents()= stays a =G_FILE_ERROR= and the cause is not obscured.
 
 A non-2xx API status is an error rather than an empty result, because the step after a bad read is usually deleting files. The functions that loop over API calls - =collect_updates= in particular - propagate it immediately rather than returning a short list.
 

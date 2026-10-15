@@ -9,6 +9,7 @@
 * Documents
 
 - [[file:usage.org][usage.org]] :: Every command, option, configuration key and environment variable, with worked examples.
+- [[file:building.org][building.org]] :: Dependencies, build options, the three-file build system, the project layout and the verification gate.
 - [[file:curseforge-api.org][curseforge-api.org]] :: The CurseForge Core API as =wowam= uses it: endpoints, parameters, game and flavor identifiers, and the evidence behind each one.
 - [[file:fingerprinting.org][fingerprinting.org]] :: How an addon folder already on disk is matched to a CurseForge project, the MurmurHash2 variant involved, and which parts of it are reconstructed rather than documented.
 - [[file:architecture.org][architecture.org]] :: How the Bash front end, the C helper and the state files fit together, and why the split is where it is.

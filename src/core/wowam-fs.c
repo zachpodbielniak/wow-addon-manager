@@ -1,22 +1,18 @@
-/* wowam-fs.c - filesystem access, local or over ssh.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
- *
- * Every operation that touches the World of Warcraft installation goes
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+/* wowam-fs.c - filesystem access, local or over ssh */
+
+/* Every operation that touches the World of Warcraft installation goes
  * through this file.  With no host they run in process or as a local child;
  * with one they run over a single multiplexed ssh connection.  The API half
  * of wowam is unaffected: downloads always happen locally, where the API key
  * is, and only the resulting archive is pushed across.
  */
 
-#include "wowam-fs.h"
-#include "wowam-log.h"
-#include "wowam-zip.h"
+#include "wowam.h"
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -279,7 +275,7 @@ wowam_fs_new(
 
 	if (0 != status) {
 		g_clear_pointer(&fs->control_path, g_free);
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_HOST_UNREACHABLE,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_HOST_UNREACHABLE,
 		            "cannot reach '%s' over ssh", host);
 		return NULL;
 	}
@@ -289,7 +285,7 @@ wowam_fs_new(
 	}
 
 	if (0 != status || NULL == remote) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
 		            "could not create a work directory on %s", host);
 		return NULL;
 	}
@@ -440,7 +436,7 @@ wowam_fs_make_directory(
 	}
 
 	if (0 != status) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
 		            "could not create %s on %s", path, fs->host);
 		return FALSE;
 	}
@@ -476,7 +472,7 @@ wowam_fs_read_file(
 	}
 
 	if (0 != status) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
 		            "could not read %s on %s", path, fs->host);
 		return NULL;
 	}
@@ -603,7 +599,7 @@ wowam_fs_remove_tree(
 	}
 
 	if (0 != status) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
 		            "could not delete %s", path);
 		return FALSE;
 	}
@@ -658,7 +654,7 @@ wowam_fs_extract_archive(
 	}
 
 	if (0 != status) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
 		            "could not copy the archive to %s", fs->host);
 		return FALSE;
 	}
@@ -674,7 +670,7 @@ wowam_fs_extract_archive(
 	(void)wowam_fs_run(fs, rm_argv, NULL, NULL, NULL, NULL);
 
 	if (0 != status) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
 		            "unzip failed on %s", fs->host);
 		return FALSE;
 	}
@@ -762,7 +758,7 @@ wowam_fs_stage_addon_files(
 	}
 
 	if (0 != status) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
 		            "could not unpack addon metadata from %s", fs->host);
 		return NULL;
 	}

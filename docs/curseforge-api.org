@@ -135,5 +135,5 @@ That is why =_retail_= and =MurmurHash2= appear in the agent and not in the Java
 - A =403= on every request means the key, not the code.
 - A =404= on =/v1/mods/{id}= means the project id, not the endpoint.
 - An addon that =search= finds but =install= cannot get a file for is almost always a flavor mismatch: check =wowam flavors= and =wowam info=.
-- If =_classic_= stops resolving, the progression expansion rolled over. Get the current list from =GET /v1/games/1/version-types= and update =flavor_type_ids= in =src/wowam-flavor.c=.
-- If a new product code turns up in =.flavor.info=, =wowam flavors= will fall back to the directory name and say so. Add the code to =flavor_products= in =src/wowam-flavor.c=.
+- If =_classic_= stops resolving, the progression expansion rolled over. Get the current list from =GET /v1/games/1/version-types= and update =flavor_type_ids= in =src/core/wowam-flavor.c=.
+- If a new product code turns up in =.flavor.info=, =wowam flavors= will fall back to the directory name and say so. Add the code to =flavor_products= in =src/core/wowam-flavor.c=.

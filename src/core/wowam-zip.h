@@ -1,23 +1,24 @@
-/* wowam-zip.h - reading addon archives.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
+/* wowam-zip.h - reading addon archives */
 
 #ifndef WOWAM_ZIP_H
 #define WOWAM_ZIP_H
 
+#if !defined(WOWAM_INSIDE) && !defined(WOWAM_COMPILATION)
+#error "Only <wowam.h> can be included directly."
+#endif
+
 #include <glib.h>
+
+#include "wowam-types.h"
 
 G_BEGIN_DECLS
 
-typedef struct _WowamZip WowamZip;
-
-typedef struct {
+struct _WowamZipEntry {
 	gchar      *name;           /* path as stored, with / separators */
 	gboolean    is_directory;
 	guint16     method;         /* 0 stored, 8 deflate */
@@ -25,7 +26,7 @@ typedef struct {
 	guint64     uncompressed_size;
 	guint64     local_offset;
 	guint32     crc32;
-} WowamZipEntry;
+};
 
 WowamZip *
 wowam_zip_open(

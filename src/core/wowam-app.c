@@ -1,15 +1,11 @@
-/* wowam-app.c - run state shared by every command.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-#include "wowam-app.h"
-#include "wowam-log.h"
+/* wowam-app.c - run state shared by every command */
+
+#include "wowam.h"
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -155,7 +151,7 @@ wowam_app_require_api(
 	if (NULL == key || '\0' == key[0]) {
 		g_autofree gchar *config_path = wowam_config_default_path();
 
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NO_API_KEY,
 		            "no CurseForge API key.  Get a free one at %s then either\n"
 		            "  export WOWAM_API_KEY=...\n"
 		            "or put 'api_key: ...' in %s",
@@ -217,7 +213,7 @@ wowam_app_require_wow_path(
 				g_printerr("  %s\n", (const gchar *)g_ptr_array_index(found, i));
 			}
 
-			g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_AMBIGUOUS,
 			            "pick one with --wow-path");
 			return FALSE;
 		}
@@ -226,7 +222,7 @@ wowam_app_require_wow_path(
 	if (NULL == app->wow_path) {
 		g_autofree gchar *config_path = wowam_config_default_path();
 
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "no World of Warcraft directory%s%s, and none found in the usual places.\n"
 		            "Run '%s%s%s detect' to see where it looked, then pass --wow-path,\n"
 		            "export WOWAM_WOW_PATH, or put 'wow_path: ...' in %s",
@@ -250,7 +246,7 @@ wowam_app_require_wow_path(
 	}
 
 	if (!wowam_fs_is_dir(app->fs, app->wow_path)) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "not a directory%s%s: %s",
 		            (NULL != app->host) ? " on " : "",
 		            (NULL != app->host) ? app->host : "",
@@ -290,7 +286,7 @@ wowam_app_require_flavor(
 		: app->flavor->type_id;
 
 	if (app->type_id <= 0) {
-		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
 		            "no gameVersionTypeId known for flavor '%s'; pass --type-id",
 		            app->flavor->key);
 		return FALSE;

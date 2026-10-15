@@ -1,0 +1,77 @@
+/*
+ * wowam-version.h.in - Version information template
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * This file is processed by the build system to generate wowam-version.h.
+ */
+
+#ifndef WOWAM_VERSION_H
+#define WOWAM_VERSION_H
+
+#if !defined(WOWAM_INSIDE) && !defined(WOWAM_COMPILATION)
+#error "Only <wowam.h> can be included directly."
+#endif
+
+#include <glib.h>
+
+G_BEGIN_DECLS
+
+/**
+ * WOWAM_VERSION_MAJOR:
+ *
+ * The major version component.
+ */
+#ifndef WOWAM_VERSION_MAJOR
+#define WOWAM_VERSION_MAJOR (@WOWAM_VERSION_MAJOR@)
+#endif
+
+/**
+ * WOWAM_VERSION_MINOR:
+ *
+ * The minor version component.
+ */
+#ifndef WOWAM_VERSION_MINOR
+#define WOWAM_VERSION_MINOR (@WOWAM_VERSION_MINOR@)
+#endif
+
+/**
+ * WOWAM_VERSION_MICRO:
+ *
+ * The micro version component.
+ */
+#ifndef WOWAM_VERSION_MICRO
+#define WOWAM_VERSION_MICRO (@WOWAM_VERSION_MICRO@)
+#endif
+
+/**
+ * WOWAM_VERSION_STRING:
+ *
+ * The full version string.
+ */
+#define WOWAM_VERSION_STRING "@WOWAM_VERSION@"
+
+/**
+ * WOWAM_CHECK_VERSION:
+ * @major: the major version to check for
+ * @minor: the minor version to check for
+ * @micro: the micro version to check for
+ *
+ * Checks whether the build is at least the requested version.
+ *
+ * Returns: %TRUE if the version is satisfied
+ */
+#define WOWAM_CHECK_VERSION(major, minor, micro) \
+	((WOWAM_VERSION_MAJOR > (major)) || \
+	 (WOWAM_VERSION_MAJOR == (major) && WOWAM_VERSION_MINOR > (minor)) || \
+	 (WOWAM_VERSION_MAJOR == (major) && WOWAM_VERSION_MINOR == (minor) && \
+	  WOWAM_VERSION_MICRO >= (micro)))
+
+void wowam_get_version(guint *major, guint *minor, guint *micro);
+
+const gchar *wowam_get_version_string(void);
+
+G_END_DECLS
+
+#endif /* WOWAM_VERSION_H */

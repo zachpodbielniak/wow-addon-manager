@@ -1,18 +1,21 @@
-/* wowam-api.h - the CurseForge Core API.
- *
+/*
  * Copyright (C) 2026 Zach Podbielniak
- *
- * This program is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Affero General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your
- * option) any later version.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
+/* wowam-api.h - the CurseForge Core API */
 
 #ifndef WOWAM_API_H
 #define WOWAM_API_H
 
+#if !defined(WOWAM_INSIDE) && !defined(WOWAM_COMPILATION)
+#error "Only <wowam.h> can be included directly."
+#endif
+
 #include <glib.h>
 #include <json-glib/json-glib.h>
+
+#include "wowam-types.h"
 
 G_BEGIN_DECLS
 
@@ -21,8 +24,6 @@ G_BEGIN_DECLS
 
 /* sortField=2 is Popularity in the Core API's sort enumeration. */
 #define WOWAM_SORT_POPULARITY   (2)
-
-typedef struct _WowamApi WowamApi;
 
 WowamApi *
 wowam_api_new(
