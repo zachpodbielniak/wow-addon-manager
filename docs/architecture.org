@@ -8,44 +8,86 @@
 
 * Shape
 
+One binary. Each module owns one concern and depends only on the ones below it.
+
 #+begin_example
-bin/wowam                 Bash.  Everything: CLI, API, state, archives, disk.
-src/murmur2.{c,h}         C.     MurmurHash2 and CurseForge normalisation.
-src/wowam-murmur2.c       C.     CLI front end for the above.
-tests/test-murmur2.c      GTest for the hash.
+src/main.c              Command line, dispatch, usage and licence text.
+src/wowam-cmd.c         The commands, and the install/update/adopt flows.
+src/wowam-app.c         Run state: option resolution in precedence order,
+                        and the lazy chain host -> path -> flavor -> state.
+src/wowam-api.c         CurseForge Core API over libsoup, plus the handful
+                        of json-glib accessors the responses need.
+src/wowam-state.c       Configuration and per-flavor state, YAML in and out.
+src/wowam-flavor.c      The flavor tables, .flavor.info, and resolution.
+src/wowam-fs.c          Filesystem access, local or over ssh.
+src/wowam-zip.c         Addon archives: central directory, CRC, path checks.
+src/murmur2.c           Fingerprinting: the hash, the fold, the file sets.
+src/wowam-log.c         say / debug / warn / error / confirm.
+
+tests/test-murmur2.c      The hash, the fold, and the two file-set rules.
+tests/test-state.c        Config and state, including YAML round trips.
+tests/test-zip.c          Archive reading, CRC failure, unsafe paths.
 tests/mock-curseforge.py  Stand-in CurseForge API for the integration suite.
-tests/test-wowam.sh       Integration suite driving the real script.
+tests/test-wowam.sh       Integration suite driving the real binary.
 #+end_example
 
-* Why the split is here and not elsewhere
+Everything but =main.c= builds into the object list the test binaries link
+against, so a unit test can reach any module directly.
 
-The tool is almost entirely HTTP plumbing: build a query, read some JSON, pick a number, download a zip, unzip it, remember what you unzipped. =curl=, =yq= and =unzip= do all of that, so Bash is the right language and a compiled program would be ceremony.
+* Why C, and why one binary
 
-The one thing shell cannot do is fingerprint an addon folder: a non-standard MurmurHash2 over every file a =.toc= chain reaches, folded in sorted order. That is a few hundred lines of C, in its own binary, and the script shells out to it - and only for =adopt=, which is the only command that needs it. Every other command works with the helper absent.
+Until 0.2.0 this was a Bash script plus a small C helper for the fingerprint
+hash. That split was defensible while the tool was HTTP plumbing - =curl=,
+=yq= and =unzip= did the work - but it had two real costs. The helper had to
+be found on =PATH=, so =adopt= failed with a "needs the helper" error in any
+installation where it was not, which is an error that should not be possible
+at all. And the two halves could not share anything: no common types, no
+common error handling, and no way to unit test the shell half.
 
-Keeping it in its own binary also makes it testable on its own terms and usable on its own, which is what made recovering the algorithm possible at all; the method is in [[file:fingerprinting.org][fingerprinting.org]].
+As one program there is no PATH to get wrong, no quoting boundary between the
+halves, the state and config shapes are types rather than =yq= expressions,
+and every module is directly unit testable. The archive reader moved in-tree
+at the same time, which put the path validation that keeps an archive inside
+=Interface/AddOns= next to the code that extracts it.
+
+What it costs: build dependencies where there were runtime ones, and more
+code. The integration suite is what makes the trade safe - it drove the Bash
+version and passed unaltered against the C one.
+
+* Dependencies, and why each one
+
+| Dependency | Why |
+|------------+-----|
+| GLib, GObject, GIO | Memory and string handling, =g_autoptr=, =GOptionContext=, subprocesses, checksums, file I/O |
+| libsoup 3 | HTTP, and the GLib-native choice over linking libcurl |
+| json-glib | The API's responses |
+| libyaml | Reading the configuration and state files |
+| zlib | Inflating archive members |
+| glib-networking | Not linked, but loaded at runtime for TLS; https fails without it |
+
+Deliberately absent: libarchive, because zlib plus a central directory walk
+is all a ZIP member needs and the path checks have to live here anyway.
 
 * The filesystem layer
 
-Every operation that touches the installation goes through an =fs_*= function. With no =--host= they run the command locally; with one they run it over SSH. Nothing above that layer knows which is happening.
+Every operation that touches the installation goes through =wowam-fs.c=. With no =--host= it acts in process or spawns a local child; with one it runs the same command over a single multiplexed SSH connection. Nothing above that layer knows which is happening.
 
 | Function | Does |
 |----------+------|
-| =fs_exec= | Runs a command, with stdin closed |
-| =fs_exec_with_stdin= | Same, for the one caller that pipes data across |
-| =fs_is_dir=, =fs_is_file=, =fs_exists= | Tests |
-| =fs_mkdir_p=, =fs_read_file= | The obvious things |
-| =fs_list_dirs= | Immediate subdirectories, optionally glob-filtered |
-| =fs_have_trash=, =fs_remove_tree= | Deletion, recoverable when possible |
-| =fs_extract= | Extracts a locally downloaded archive over there |
-| =fs_stage_addon_files= | Makes every =.toc=, =.lua= and =.xml= readable here, for fingerprinting |
-| =discover_wow_paths= | Searches the known install layouts |
+| =wowam_fs_run= | Runs a command and captures its output, stdin closed |
+| =wowam_fs_is_dir=, =_is_file=, =_exists= | Tests, in process when local |
+| =wowam_fs_make_directory=, =_read_file= | The obvious things |
+| =wowam_fs_list_directories= | Immediate subdirectories, optionally glob-filtered |
+| =wowam_fs_has_trash=, =_remove_tree= | Deletion, recoverable when possible |
+| =wowam_fs_extract_archive= | Extracts a locally downloaded archive over there |
+| =wowam_fs_stage_addon_files= | Makes the fingerprintable files readable here |
+| =wowam_fs_discover_installations= | Searches the known install layouts |
 
 A few decisions inside it are worth knowing about.
 
 ** Quoting
 
-Remote commands are assembled by =shell_quote=, which wraps each argument in single quotes and escapes embedded ones by closing, escaping and reopening. That is the only form that is safe for every byte, and it has to be: the canonical path on this setup is
+Remote commands are assembled by =append_quoted=, which wraps each argument in single quotes and escapes embedded ones by closing, escaping and reopening. That is the only form safe for every byte, and it has to be: the canonical path on this setup is
 
 #+begin_example
 ~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/2555556235/pfx/drive_c/Program Files (x86)/World of Warcraft
@@ -55,21 +97,21 @@ with spaces and parentheses in it. Locally the same arguments are passed as a re
 
 ** ssh and stdin
 
-=ssh= reads the invoking shell's stdin unless told not to. Inside a =while read= loop fed by a process substitution that is fatal: the first =ssh= call drains the listing and the loop ends after one iteration. The symptom is subtle - with two flavors installed, =wowam flavors= printed only one.
+=ssh= reads the invoking process's stdin unless told not to. In a loop that is fatal: the first call drains whatever was feeding the loop and it ends after one iteration. The symptom is subtle - with two flavors installed, =wowam flavors= printed only one.
 
-So =fs_exec= passes =-n=, and the single caller that really does feed the remote command something - =fs_extract=, piping an archive - uses =fs_exec_with_stdin= instead. The test suite's =ssh= shim honours =-n= and otherwise drains stdin the way real =ssh= does, which is what makes it catch a regression here; removing the =-n= fails eight assertions.
+So =ssh_argv= passes =-n= by default, and the single caller that really does feed the remote command something - the archive copy - asks for stdin explicitly. Local children get =/dev/null= on stdin for the same reason. The test suite's =ssh= shim honours =-n= and otherwise drains stdin the way real =ssh= does, which is what makes it catch a regression here.
 
 ** One connection
 
-=setup_remote= opens a =ControlMaster= connection and a remote work directory once, and =cleanup= tears both down. Without it, =adopt= on a 140-addon installation would pay a full TCP and SSH handshake per call.
+=wowam_fs_new= opens a =ControlMaster= connection and a remote work directory once, and =wowam_fs_free= tears both down. Without it, =adopt= on a 140-addon installation would pay a full TCP and SSH handshake per call.
 
 ** Bulk reads go through tar
 
-Fingerprinting needs the file bytes locally, and a folder's fingerprint folds in every file its =.toc= chain reaches - thousands across a real installation. One =ssh= call per file is not an option, so =fs_stage_addon_files= has the remote side =find= them and stream them through =tar= in one call, then unpacks them into the work directory. The staged tree has the same shape as the real one, so the code that walks it does not care which it got.
+Fingerprinting needs the file bytes locally, and a folder's fingerprint folds in every file its =.toc= chain reaches - thousands across a real installation. One call per file is not an option, so =wowam_fs_stage_addon_files= has the remote side =find= them and stream them through =tar= in one call, then unpacks them into the work directory. The staged tree has the same shape as the real one, so the code that walks it does not care which it got.
 
-** Extraction copies before unzipping
+** Extraction is read here, written there
 
-=unzip= needs to seek, so it cannot read an archive from a pipe. =fs_extract= copies the archive into the remote work directory, extracts it there and removes it, rather than trying to stream it into =unzip=.
+A local install reads the archive in process, so the central directory walk, the CRC check and the path validation all happen in =wowam-zip.c=. A remote one validates the archive here too, then copies it across and runs =unzip= over there, because streaming members one at a time over SSH would be far slower than one copy plus one extraction.
 
 * Data flow
 
@@ -84,13 +126,14 @@ reference ──► resolve_mod_id        GET /v1/mods/search?slug=…   (or a l
           ──► GET /v1/mods/{id}/files/{fid}
                                     fileName, fileDate, hashes, downloadUrl
           ──► resolve_download_url  …/download-url when downloadUrl is null
-          ──► curl                  download to the per-run work directory
+          ──► wowam_api_download    into the per-run work directory
           ──► verify_download       SHA-1, else MD5, else warn
-          ──► validate_archive      refuse absolute or .. paths
-          ──► archive_top_level_dirs
+          ──► wowam_zip_open        central directory
+          ──► …_validate_paths      refuse absolute, .., backslash, drive
+          ──► …_top_level_directories
           ──► remove old folders    whatever the previous state entry claimed
-          ──► fs_extract             into <flavor>/Interface/AddOns, local or remote
-          ──► state_put             project, file, and the folders just created
+          ──► wowam_fs_extract_archive  into <flavor>/Interface/AddOns
+          ──► wowam_state_put       project, file, and the folders just created
 #+end_example
 
 ** update
@@ -99,9 +142,9 @@ reference ──► resolve_mod_id        GET /v1/mods/search?slug=…   (or a l
 
 ** adopt
 
-The AddOns directory is listed once into =ADDON_FOLDERS=, because the match-filtering step would otherwise make one membership test per module. Every folder no state entry claims is fingerprinted - every =*.toc= in it, staged locally first if the installation is remote - and the whole set is posted to =/v1/fingerprints/1= in one request. Each =exactMatches[]= entry yields a project id and a module list, which is intersected with what is on disk and written to the state file.
+The AddOns directory is listed once, because the match-filtering step would otherwise make one membership test per module. Every folder no state entry claims is fingerprinted - staged locally first if the installation is remote - and the whole set is posted to =/v1/fingerprints/1= in one request. Each =exactMatches[]= entry yields a project id and a module list, which is intersected with what is on disk and written to the state file.
 
-Two candidate fingerprints are computed per folder, under the manifest-walk and extension rules, because which files contribute is only partly known and the two disagree often enough to matter; see [[file:fingerprinting.org][fingerprinting.org]]. Extra integers in the request body cost nothing, and =FINGERPRINT_OWNER= maps each value back to its folder so =--verbose= can say which folder the server recognised.
+Two candidate fingerprints are computed per folder, under the manifest-walk and extension rules, because which files contribute is only partly known and the two disagree often enough to matter; see [[file:fingerprinting.org][fingerprinting.org]]. Extra integers in the request body cost nothing, and a fingerprint-to-folder map lets =--verbose= say which folder the server recognised.
 
 Afterwards =adopt= re-checks which of the folders it set out to claim are still unowned and prints the count. A match only claims the folders its own file record lists, so an addon whose module set changed between releases can leave siblings behind; this makes that visible instead of silent.
 
@@ -113,15 +156,17 @@ Retail and Classic Era are different installations of different addons that happ
 
 The same reasoning applies across machines, so the flavor file sits under a scope directory: =local/= for this machine, =hosts/<host>/= for a remote one. The host name is a scope, not a path, so =state_scope= folds anything that is not alphanumeric into an underscore.
 
-The file is YAML because it is the format to read by hand when something is wrong, and because =yq= is already a dependency.
+The file is YAML because it is the format to read by hand when something is wrong. Reading goes through libyaml; writing is done directly, because the document shape is fixed and emitting it by hand keeps the output in the layout a person would have written.
 
 ** The folder list comes from the archive
 
 CurseForge's =modules= array names an addon's folders, but the archive is what actually lands on disk. =install= records the archive's top-level directories, so uninstalling removes precisely what was installed, and an update whose module list changed cleans up after itself. =adopt= is the exception - it has no archive, so it uses =modules= intersected with what exists.
 
-** die() never runs in a subshell that matters
+** Nothing exits the process
 
-=api_call= makes any non-2xx status fatal, because the next step after a bad read is usually deleting files. That only works if the exit propagates, so the functions that loop over API calls - =collect_updates= in particular - write to a file with a redirect rather than being consumed through a pipe or process substitution. A =die= inside a pipeline would kill only the subshell and silently shorten the list.
+Every command returns a =gboolean= and sets a =GError=; =main= prints it and returns a status. No path calls =exit=, because the work directory holds the SSH control socket and a stray one makes the next run reuse a dead connection. That is also why =wowam_app_clear= runs on the failure path.
+
+A non-2xx API status is an error rather than an empty result, because the step after a bad read is usually deleting files. The functions that loop over API calls - =collect_updates= in particular - propagate it immediately rather than returning a short list.
 
 ** Deletion prefers trash
 
@@ -129,33 +174,17 @@ CurseForge's =modules= array names an addon's folders, but the archive is what a
 
 ** Archives are checked before extraction, not after
 
-=validate_archive= lists the archive and refuses anything absolute or containing =..= before =unzip= runs. =unzip= has its own protections, but the first line of defence should not be a third-party tool's defaults.
+=wowam_zip_validate_paths= walks the central directory and refuses anything absolute, containing =..=, using a backslash separator, or carrying a drive letter - before a byte is written. =wowam_zip_extract= calls it again itself rather than trusting the caller to have done it. For a remote install the check still runs locally, on the archive, before it is copied across.
 
 ** Dry run is real
 
 =--dry-run= does not create the state file, does not download, does not extract and does not delete. It is checked at each of those points rather than once at the top, which is less elegant and harder to get wrong.
-
-* Dependencies, and why each one
-
-| Dependency | Why |
-|------------+-----|
-| =curl= | HTTP, with retry and status reporting |
-| =yq= (mikefarah v4) | Reads the API's JSON and writes the state's YAML with one tool |
-| =unzip= | Addon archives |
-| GLib | =g_autoptr=, =GOptionContext=, =g_file_get_contents= in the helper |
-| =trash= | Optional; recoverable deletes |
-| =ssh=, =tar= | Only for =--host= |
-| =shellcheck=, =python3= | Tests only |
-
-On the remote machine: =unzip=, =find=, =tar= and a POSIX =sh=. Optionally =trash=.
-
-=yq= is doing double duty: parsing JSON responses and maintaining YAML state. That is the whole reason there is no second data tool here.
 
 * Where to extend it
 
 - *Categories and filters* :: =/v1/categories= plus the =categoryIds= search parameter, already documented in [[file:curseforge-api.org][curseforge-api.org]].
 - *Pinning a file* :: the state entry already records =file_id=; an =ignore= or =pin= flag read by =collect_updates= is a few lines.
 - *Other sources* :: TukUI's API (=https://api.tukui.org/v1/addon/<slug>=) needs no key at all, and many addons publish GitHub releases. Both would slot in behind =latest_file_id= and =resolve_download_url=.
-- *Parallel update checks* :: =collect_updates= is one sequential request per addon. =parallel= would shorten it, at the cost of the ordered output the current code relies on.
+- *Parallel update checks* :: =collect_updates= is one sequential request per addon. libsoup can run them concurrently on the session, at the cost of the ordered output the current code relies on.
 - *Fuzzy adopt* :: =/v1/fingerprints/fuzzy/{gameId}=, for folders whose contents have drifted from any published file.
-- *More install layouts* :: =discover_wow_paths= is one =set --= list. Steam library folders outside the default location would need =libraryfolders.vdf= parsing, which is the only reason they are not in it.
+- *More install layouts* :: =wowam_fs_discover_installations= is one =set --= list in a shell snippet. Steam library folders outside the default location would need =libraryfolders.vdf= parsing, which is the only reason they are not in it.

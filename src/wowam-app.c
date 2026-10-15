@@ -1,0 +1,384 @@
+/* wowam-app.c - run state shared by every command.
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ */
+
+#include "wowam-app.h"
+#include "wowam-log.h"
+
+#include <gio/gio.h>
+#include <glib/gstdio.h>
+
+/* Resolution order for every setting: command line, environment, then the
+ * configuration file.  Returns NULL when none of them has it. */
+static const gchar *
+resolve_setting(
+    WowamApp       *app,
+    const gchar    *option,
+    const gchar    *variable,
+    const gchar    *key
+){
+	const gchar *value;
+
+	if (NULL != option && '\0' != option[0]) {
+		return option;
+	}
+
+	if (NULL != variable) {
+		value = g_getenv(variable);
+
+		if (NULL != value && '\0' != value[0]) {
+			return value;
+		}
+	}
+
+	return wowam_config_get(app->config, key);
+}
+
+gboolean
+wowam_app_init(
+    WowamApp   *app,
+    GError    **error
+){
+	g_autofree gchar *config_path = NULL;
+
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	config_path = wowam_config_default_path();
+	app->config = wowam_config_load(config_path, error);
+	if (NULL == app->config) {
+		return FALSE;
+	}
+
+	app->work_dir = g_dir_make_tmp(WOWAM_PROGRAM_NAME ".XXXXXX", error);
+	if (NULL == app->work_dir) {
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+void
+wowam_app_clear(
+    WowamApp   *app
+){
+	if (NULL == app) {
+		return;
+	}
+
+	/* The ssh connection has to close before the work directory holding its
+	 * control socket goes away. */
+	g_clear_pointer(&app->fs, wowam_fs_free);
+	g_clear_pointer(&app->api, wowam_api_free);
+	g_clear_pointer(&app->state, wowam_state_free);
+	g_clear_pointer(&app->flavor, wowam_flavor_free);
+	g_clear_pointer(&app->config, wowam_config_free);
+
+	if (NULL != app->work_dir) {
+		g_autoptr(GFile) directory = g_file_new_for_path(app->work_dir);
+
+		(void)g_file_trash(directory, NULL, NULL);
+
+		/* Trash is a courtesy; a scratch directory must not survive. */
+		if (g_file_test(app->work_dir, G_FILE_TEST_EXISTS)) {
+			const gchar *argv[] = { "rm", "-rf", "--", NULL, NULL };
+
+			argv[3] = app->work_dir;
+			(void)g_spawn_sync(NULL, (gchar **)argv, NULL,
+			                   G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
+			                   | G_SPAWN_STDERR_TO_DEV_NULL,
+			                   NULL, NULL, NULL, NULL, NULL, NULL);
+		}
+	}
+
+	g_clear_pointer(&app->work_dir, g_free);
+	g_clear_pointer(&app->opt_host, g_free);
+	g_clear_pointer(&app->opt_wow_path, g_free);
+	g_clear_pointer(&app->opt_flavor, g_free);
+	g_clear_pointer(&app->fingerprint_extensions, g_free);
+	g_clear_pointer(&app->host, g_free);
+	g_clear_pointer(&app->wow_path, g_free);
+	g_clear_pointer(&app->addons_dir, g_free);
+	g_clear_pointer(&app->state_path, g_free);
+}
+
+gboolean
+wowam_app_require_fs(
+    WowamApp   *app,
+    GError    **error
+){
+	const gchar *host;
+
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (NULL != app->fs) {
+		return TRUE;
+	}
+
+	host = resolve_setting(app, app->opt_host, "WOWAM_HOST", "host");
+
+	/* "local" is how a command line overrides a host in the configuration
+	 * file and gets back to this machine. */
+	if (NULL != host && (0 == g_strcmp0(host, "local"))) {
+		host = NULL;
+	}
+
+	if (NULL != host && '\0' != host[0]) {
+		app->host = g_strdup(host);
+		wowam_debug("operating on %s over ssh", app->host);
+	}
+
+	app->fs = wowam_fs_new(app->host, app->work_dir, error);
+	return NULL != app->fs;
+}
+
+gboolean
+wowam_app_require_api(
+    WowamApp   *app,
+    GError    **error
+){
+	const gchar *key;
+	const gchar *base;
+
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (NULL != app->api) {
+		return TRUE;
+	}
+
+	key = resolve_setting(app, NULL, "WOWAM_API_KEY", "api_key");
+	if (NULL == key || '\0' == key[0]) {
+		g_autofree gchar *config_path = wowam_config_default_path();
+
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+		            "no CurseForge API key.  Get a free one at %s then either\n"
+		            "  export WOWAM_API_KEY=...\n"
+		            "or put 'api_key: ...' in %s",
+		            WOWAM_API_CONSOLE, config_path);
+		return FALSE;
+	}
+
+	/* WOWAM_API_BASE exists so the test suite can point wowam at a mock
+	 * server; it is not a documented knob for normal use. */
+	base = g_getenv("WOWAM_API_BASE");
+	app->api = wowam_api_new(base, key);
+	return TRUE;
+}
+
+gboolean
+wowam_app_require_wow_path(
+    WowamApp   *app,
+    GError    **error
+){
+	const gchar *configured;
+
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (NULL != app->wow_path) {
+		return TRUE;
+	}
+
+	if (!wowam_app_require_fs(app, error)) {
+		return FALSE;
+	}
+
+	configured = resolve_setting(app, app->opt_wow_path, "WOWAM_WOW_PATH",
+	                             "wow_path");
+
+	if (NULL != configured && '\0' != configured[0]) {
+		app->wow_path = g_strdup(configured);
+	} else {
+		g_autoptr(GPtrArray) found = NULL;
+
+		/* Nothing configured: go looking.  One hit is used silently,
+		 * because naming the Proton prefix by hand every time is the whole
+		 * reason this exists. */
+		found = wowam_fs_discover_installations(app->fs, error);
+		if (NULL == found) {
+			return FALSE;
+		}
+
+		if (1 == found->len) {
+			app->wow_path = g_strdup(g_ptr_array_index(found, 0));
+			wowam_debug("discovered %s", app->wow_path);
+		} else if (found->len > 1) {
+			guint i;
+
+			g_printerr("several installations found%s%s:\n",
+			           (NULL != app->host) ? " on " : "",
+			           (NULL != app->host) ? app->host : "");
+
+			for (i = 0; i < found->len; i++) {
+				g_printerr("  %s\n", (const gchar *)g_ptr_array_index(found, i));
+			}
+
+			g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+			            "pick one with --wow-path");
+			return FALSE;
+		}
+	}
+
+	if (NULL == app->wow_path) {
+		g_autofree gchar *config_path = wowam_config_default_path();
+
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		            "no World of Warcraft directory%s%s, and none found in the usual places.\n"
+		            "Run '%s%s%s detect' to see where it looked, then pass --wow-path,\n"
+		            "export WOWAM_WOW_PATH, or put 'wow_path: ...' in %s",
+		            (NULL != app->host) ? " on " : "",
+		            (NULL != app->host) ? app->host : "",
+		            WOWAM_PROGRAM_NAME,
+		            (NULL != app->host) ? " --host " : "",
+		            (NULL != app->host) ? app->host : "",
+		            config_path);
+		return FALSE;
+	}
+
+	/* Strip a trailing slash so later comparisons stay predictable. */
+	{
+		gsize length = strlen(app->wow_path);
+
+		while (length > 1 && '/' == app->wow_path[length - 1]) {
+			app->wow_path[length - 1] = '\0';
+			length--;
+		}
+	}
+
+	if (!wowam_fs_is_dir(app->fs, app->wow_path)) {
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY,
+		            "not a directory%s%s: %s",
+		            (NULL != app->host) ? " on " : "",
+		            (NULL != app->host) ? app->host : "",
+		            app->wow_path);
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+gboolean
+wowam_app_require_flavor(
+    WowamApp   *app,
+    GError    **error
+){
+	const gchar *requested;
+
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (NULL != app->flavor) {
+		return TRUE;
+	}
+
+	if (!wowam_app_require_wow_path(app, error)) {
+		return FALSE;
+	}
+
+	requested = resolve_setting(app, app->opt_flavor, NULL, "flavor");
+
+	app->flavor = wowam_flavor_resolve(app->fs, app->wow_path, requested, error);
+	if (NULL == app->flavor) {
+		return FALSE;
+	}
+
+	app->type_id = (app->opt_type_id > 0)
+		? app->opt_type_id
+		: app->flavor->type_id;
+
+	if (app->type_id <= 0) {
+		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+		            "no gameVersionTypeId known for flavor '%s'; pass --type-id",
+		            app->flavor->key);
+		return FALSE;
+	}
+
+	app->addons_dir = g_build_filename(app->wow_path, app->flavor->directory,
+	                                   "Interface", "AddOns", NULL);
+	app->state_path = wowam_state_path_for(app->host, app->flavor->directory);
+
+	if (app->flavor->ambiguous && app->opt_type_id <= 0) {
+		wowam_debug("%s is reused across Classic expansions; assuming %s (%d). "
+		            "Override with --type-id.",
+		            app->flavor->directory, app->flavor->key, app->type_id);
+	}
+
+	wowam_debug("flavor %s dir %s product %s typeId %d",
+	            app->flavor->key, app->flavor->directory,
+	            (NULL != app->flavor->product) ? app->flavor->product : "none",
+	            app->type_id);
+	wowam_debug("addons %s", app->addons_dir);
+	wowam_debug("state %s", app->state_path);
+
+	return TRUE;
+}
+
+gboolean
+wowam_app_require_state(
+    WowamApp   *app,
+    GError    **error
+){
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (NULL != app->state) {
+		return TRUE;
+	}
+
+	if (!wowam_app_require_flavor(app, error)) {
+		return FALSE;
+	}
+
+	app->state = wowam_state_load(app->state_path, error);
+	if (NULL == app->state) {
+		return FALSE;
+	}
+
+	wowam_state_set_metadata(app->state, app->flavor->key,
+	                         app->flavor->directory, app->type_id,
+	                         app->host, app->wow_path);
+	return TRUE;
+}
+
+gboolean
+wowam_app_require_addons_dir(
+    WowamApp   *app,
+    GError    **error
+){
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (wowam_fs_is_dir(app->fs, app->addons_dir)) {
+		return TRUE;
+	}
+
+	if (app->dry_run) {
+		return TRUE;
+	}
+
+	return wowam_fs_make_directory(app->fs, app->addons_dir, error);
+}
+
+gboolean
+wowam_app_save_state(
+    WowamApp   *app,
+    GError    **error
+){
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (app->dry_run || NULL == app->state) {
+		return TRUE;
+	}
+
+	return wowam_state_save(app->state, error);
+}
+
+const gchar *
+wowam_app_host_label(
+    WowamApp   *app
+){
+	g_return_val_if_fail(app != NULL, "local");
+
+	return (NULL != app->host) ? app->host : "local";
+}

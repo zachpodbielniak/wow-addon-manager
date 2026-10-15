@@ -18,7 +18,7 @@ wowam [OPTIONS] <command> [ARGUMENTS]
 
 =wowam= separates the two machines involved. The API calls, the downloads, the checksums, the fingerprint hashing and the state file always happen where =wowam= runs. Only the filesystem operations - listing flavors, creating =Interface/AddOns=, extracting an archive, deleting a folder - happen where the game is.
 
-With no =--host= those are the same machine. With one, every filesystem operation is routed over a single multiplexed SSH connection. The remote side needs =unzip=, =find= and =tar=; it does not need =curl=, =yq=, an API key, or =wowam= itself.
+With no =--host= those are the same machine. With one, every filesystem operation is routed over a single multiplexed SSH connection. The remote side needs =unzip=, =find=, =tar= and a POSIX =sh=; it does not need an API key or =wowam= itself.
 
 If no path is configured, =wowam= looks for one. The layouts it searches, in order, are Flatpak Steam Proton prefixes, Flatpak Steam's =common=, native Steam's prefixes and =common=, =~/.steam=, Lutris's =~/Games/battlenet=, =~/Games=, =~/.wine= and =/opt=. A directory counts as an installation when it holds at least one =_flavor_= subdirectory. One hit is used silently; several make =wowam= stop and ask for =--wow-path=. =wowam detect= shows the result of that search on its own.
 
@@ -151,16 +151,18 @@ See [[file:fingerprinting.org][fingerprinting.org]] for what to do if it matches
 
 ** fingerprint
 
-Prints the CurseForge fingerprint of each named file. A debugging aid; it is the =wowam-murmur2= helper with a nicer name. The helper itself does more - whole addon folders under either candidate rule, alternative extension sets, alternative seeds - and is what to reach for when investigating why an addon is not recognised:
+Prints CurseForge fingerprints. A debugging aid, and what to reach for when investigating why an addon is not recognised.
+
+With no mode flag the argument is a single file. =--addon= and =--folder= each take an addon folder and apply one of the two candidate file-set rules; =--extensions= and =--no-recurse= tune =--folder=, and =--seed= and =--raw= tune the single-file hash. With =--quiet= only the number is printed, which is what makes it usable in a pipeline.
 
 #+begin_src sh
 wowam fingerprint '_retail_/Interface/AddOns/DBM-Core/DBM-Core.toc'
-
-wowam-murmur2 --addon  '_retail_/Interface/AddOns/DBM-Core'
-wowam-murmur2 --folder -e toc,lua,xml '_retail_/Interface/AddOns/DBM-Core'
+wowam fingerprint --addon  '_retail_/Interface/AddOns/DBM-Core'
+wowam fingerprint --folder --extensions toc,lua,xml '_retail_/Interface/AddOns/DBM-Core'
+wowam --quiet fingerprint --addon '_retail_/Interface/AddOns/DBM-Core'
 #+end_src
 
-See [[file:fingerprinting.org][fingerprinting.org]].
+Needs no API key. See [[file:fingerprinting.org][fingerprinting.org]].
 
 * Options
 
@@ -178,6 +180,17 @@ See [[file:fingerprinting.org][fingerprinting.org]].
 | =-h=, =--help= | Usage with examples |
 | =--version= | Version |
 | =--license= | Licensing information |
+
+These apply to =fingerprint= only:
+
+| Option | Meaning |
+|--------+---------|
+| =-a=, =--addon= | Hash an addon folder from its =.toc= manifests |
+| =-d=, =--folder= | Hash an addon folder by file extension instead |
+| =-e=, =--extensions LIST= | Extensions =--folder= counts (default =toc,lua=) |
+| =--no-recurse= | With =--folder=, ignore subdirectories |
+| =--seed N= | Hash seed for a single file (default 1) |
+| =--raw= | Hash bytes verbatim, without stripping whitespace |
 
 * Environment
 

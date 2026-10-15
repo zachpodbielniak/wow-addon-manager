@@ -10,7 +10,7 @@
 
 =wowam= searches, installs, updates and removes World of Warcraft addons straight from the CurseForge Core API. It replaces the CurseForge desktop client for the only thing that client does which matters on Linux: keeping an =Interface/AddOns= directory current.
 
-It is a Bash script plus one small C helper. The script does the API work with =curl= and =yq=; the helper computes the MurmurHash2 fingerprints CurseForge uses to recognise an addon folder it did not install itself.
+It is one C program. GLib for the plumbing, libsoup for HTTP, json-glib for the API's responses, libyaml for the configuration and state files, and zlib for addon archives - the ZIP reader is in the tree rather than a dependency, because the path checks that keep an archive from writing outside =Interface/AddOns= belong where they can be tested.
 
 It also works over SSH. =--host mob-zach= runs every filesystem operation on that machine while the API calls, the downloads and the state stay here, which is the natural shape for a desktop that keeps its games somewhere else.
 
@@ -22,24 +22,45 @@ The official client is an Electron shell around a .NET agent, and the agent has 
 
 * Requirements
 
-Runtime: =bash= 5.x, =curl=, =yq= (mikefarah, v4), =unzip=. =trash= is used for deletions when present, =rm -rf= otherwise.
+Build dependencies, as Fedora package names:
 
-For =--host=: =ssh= and =tar= here, and =unzip=, =find= and =tar= on the remote machine. No API key, =curl= or =yq= is needed over there - downloads happen locally and only the archive is pushed across. Install =trash-cli= on the remote if you want its deletions to be recoverable too.
-
-Build: =gcc=, GNU =make=, =pkg-config=, GLib 2.x development headers. Tests additionally want =shellcheck= and =python3=.
-
-On Fedora / Immutablue the build dependencies are:
-
-#+begin_src sh
-glibc-devel
-glib2-devel
+#+begin_src text
 gcc
 make
 pkgconf-pkg-config
-ShellCheck
+glibc-devel
+glib2-devel
+libsoup3-devel
+json-glib-devel
+libyaml-devel
+zlib-ng-compat-devel
 #+end_src
 
-Runtime packages: =bash=, =curl=, =unzip=, =yq=, =python3= (tests only), =trash-cli= (optional).
+Runtime:
+
+#+begin_src text
+glib2
+libsoup3
+json-glib
+libyaml
+zlib-ng-compat
+glib-networking      # supplies GIO's TLS backend; without it https fails
+openssh-clients      # only for --host
+tar                  # only for --host
+trash-cli            # optional; makes deletions recoverable
+#+end_src
+
+Tests additionally want =ShellCheck= and =python3=.
+
+=glib-networking= is easy to overlook: it is a separate package that provides the GIO TLS module, and without it every https request fails at the handshake rather than at link time.
+
+For =--host=: =ssh= and =tar= here, and =unzip=, =find=, =tar= and a POSIX =sh= on the remote machine. No API key and nothing else is needed over there - downloads happen locally and only the archive is pushed across. Install =trash-cli= on the remote if you want its deletions to be recoverable too.
+
+** On static linking
+
+=make STATIC=1= links statically whatever has an archive on the system, which in practice is libgcc and zlib. A fully static build is not available from Fedora packages: =libsoup3=, =json-glib= and =libyaml= ship no =.a=, and linking a static GLib alongside those dynamic libraries would put two GLib copies - and two GType registries - in one process. TLS makes it worse: GIO loads its TLS backend as a dynamically opened module, so even a static GLib would pull a second one in at runtime.
+
+The packages that do ship archives, should that change upstream, are =glib2-static=, =pcre2-static=, =zlib-ng-compat-static= and =glibc-static=.
 
 * Install
 
@@ -48,6 +69,8 @@ make
 make tests
 sudo make install            # or: make install PREFIX=$HOME/.local
 #+end_src
+
+That produces and installs one binary, =wowam=.
 
 * API key
 
@@ -122,7 +145,9 @@ wowam --host mob-zach --flavor retail update
 
 * Status
 
-Working, and covered by 136 integration assertions against a mock API plus 20 GTest cases. The local and the SSH paths are both exercised; search, install, update, adopt, outdated and remove have additionally been run against a real 140-addon installation over SSH, against the live CurseForge API.
+Working, and covered by 39 GTest cases across three unit suites plus 136 integration assertions that drive the real binary against a mock API. The local and the SSH paths are both exercised; search, install, update, adopt, outdated and remove have additionally been run against a real 140-addon installation over SSH, against the live CurseForge API. The unit suites and every command are valgrind-clean.
+
+It was a Bash script with a C helper until 0.2.0, when it became one C program. The integration suite predates that change and passed unaltered afterwards, which is the evidence that the rewrite kept the same behaviour.
 
 Three things are worth knowing before trusting it:
 

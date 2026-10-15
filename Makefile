@@ -1,9 +1,9 @@
 # Makefile - wow-addon-manager
 #
-#   make            build the fingerprint helper
-#   make tests      build and run the test suite, lint the shell script
+#   make            build wowam
+#   make tests      build and run the test suites, lint the shell script
 #   make lint       ShellCheck only
-#   make install    install wowam, wowam-murmur2 and the docs
+#   make install    install wowam and the docs
 #   make clean      remove build artifacts
 
 include config.mk
@@ -16,13 +16,11 @@ include rules.mk
 # Keep intermediate objects so a second `make tests` does not recompile them.
 .SECONDARY: $(ALL_OBJECTS)
 
-all: $(HELPER)
+all: $(PROGRAM)
 
-$(HELPER): $(HELPER_OBJECTS) $(LIB_OBJECTS) | $(BUILDDIR)
+$(PROGRAM): $(PROGRAM_OBJECTS) $(LIB_OBJECTS) | $(BUILDDIR)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-# `tests` is a first class target: it builds the suite, runs it, and lints the
-# shell script.  Anything less than a clean run is a failure.
 tests: unit-tests integration-tests
 
 check: tests
@@ -34,8 +32,8 @@ unit-tests: $(TEST_BINARIES) lint
 		$$test_binary --tap || exit 1; \
 	done
 
-# Drives the real wowam script against a mock CurseForge API and a throwaway
-# WoW tree, so the shell half of the project is covered too.
+# Drives the real wowam against a mock CurseForge API and a throwaway WoW
+# tree, locally and over an ssh shim.
 integration-tests: all $(INTEGRATION) $(MOCK_SERVER)
 	@echo "RUN  $(INTEGRATION)"
 	@bash $(INTEGRATION)
@@ -45,8 +43,7 @@ lint: $(LINT_SCRIPTS)
 
 install: all
 	$(INSTALL) -d $(DESTDIR)$(BINDIR)
-	$(INSTALL) -m 0755 $(SCRIPTS) $(DESTDIR)$(BINDIR)/wowam
-	$(INSTALL) -m 0755 $(HELPER) $(DESTDIR)$(BINDIR)/wowam-murmur2
+	$(INSTALL) -m 0755 $(PROGRAM) $(DESTDIR)$(BINDIR)/wowam
 	$(INSTALL) -d $(DESTDIR)$(DOCDIR)
 	$(INSTALL) -m 0644 README.org LICENSE $(DESTDIR)$(DOCDIR)
 	$(INSTALL) -d $(DESTDIR)$(DOCDIR)/docs
@@ -54,7 +51,6 @@ install: all
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/wowam
-	rm -f $(DESTDIR)$(BINDIR)/wowam-murmur2
 	rm -rf $(DESTDIR)$(DOCDIR)
 
 clean:
@@ -64,6 +60,6 @@ distclean: clean
 
 help:
 	@echo 'Targets: all tests unit-tests integration-tests lint install uninstall clean distclean'
-	@echo 'Variables: PREFIX=$(PREFIX) CC=$(CC) OPTIMIZE=$(OPTIMIZE)'
+	@echo 'Variables: PREFIX=$(PREFIX) CC=$(CC) OPTIMIZE=$(OPTIMIZE) STATIC=$(STATIC)'
 
 -include $(DEPFILES)

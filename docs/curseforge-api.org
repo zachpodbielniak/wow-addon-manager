@@ -96,7 +96,7 @@ Observed in the client's =SearchUrlBuilder.buildParams=, which assembles exactly
 
 =gameId=, =classId=, =categoryIds=, =gameVersions=, =gameVersionTypeId=, =primaryAuthorId=, =searchFilter=, =sortField=, =sortOrder=, =index=, =pageSize=, =modLoaderTypes=, =clientCompatible=, =slug=.
 
-=categoryIds=, =gameVersions= and =modLoaderTypes= are JSON-encoded arrays rather than repeated parameters. =sortField= is a one-based enumeration index; =wowam= uses =2= for popularity with =sortOrder=desc=. =yq= in this project's vintage has no =floor=, which is why download counts are printed as the API returns them.
+=categoryIds=, =gameVersions= and =modLoaderTypes= are JSON-encoded arrays rather than repeated parameters. =sortField= is a one-based enumeration index; =wowam= uses =2= for popularity with =sortOrder=desc=. =downloadCount= comes back as a floating point value often enough that reading it has to tolerate both, which is what =wowam_json_int= does.
 
 ** Endpoints the client uses that wowam does not
 
@@ -135,5 +135,5 @@ That is why =_retail_= and =MurmurHash2= appear in the agent and not in the Java
 - A =403= on every request means the key, not the code.
 - A =404= on =/v1/mods/{id}= means the project id, not the endpoint.
 - An addon that =search= finds but =install= cannot get a file for is almost always a flavor mismatch: check =wowam flavors= and =wowam info=.
-- If =_classic_= stops resolving, the progression expansion rolled over. Get the current list from =GET /v1/games/1/version-types= and update the table in =bin/wowam=.
-- If a new product code turns up in =.flavor.info=, =wowam flavors= will fall back to the directory name and say so. Add the code to =FLAVOR_PRODUCTS= in =bin/wowam=.
+- If =_classic_= stops resolving, the progression expansion rolled over. Get the current list from =GET /v1/games/1/version-types= and update =flavor_type_ids= in =src/wowam-flavor.c=.
+- If a new product code turns up in =.flavor.info=, =wowam flavors= will fall back to the directory name and say so. Add the code to =flavor_products= in =src/wowam-flavor.c=.

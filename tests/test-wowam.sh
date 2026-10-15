@@ -326,7 +326,7 @@ setup_sandbox () {
 	export WOWAM_TEST_SSH_LOG="${SSH_LOG}"
 	export WOWAM_API_KEY='test-key'
 	export WOWAM_WOW_PATH="${WOW_DIR}"
-	export PATH="${SANDBOX}/bin:${REPO_ROOT}/bin:${REPO_ROOT}/build:${PATH}"
+	export PATH="${SANDBOX}/bin:${REPO_ROOT}/build:${PATH}"
 
 	mkdir -p -- "${XDG_CONFIG_HOME}" "${XDG_STATE_HOME}"
 }
@@ -569,7 +569,7 @@ test_fingerprint_helper () {
 	local printed
 	local expected
 
-	printed="$(wowam-murmur2 --quiet "${RETAIL_ADDONS}/Details/Details.toc")"
+	printed="$(wowam --quiet fingerprint "${RETAIL_ADDONS}/Details/Details.toc")"
 	expected="$(mock_python 'print(mock.fingerprint(open(sys.argv[1], "rb").read()))' \
 		"${RETAIL_ADDONS}/Details/Details.toc")"
 	check 'C and Python per-file fingerprints agree' test "${printed}" = "${expected}"
@@ -579,11 +579,11 @@ test_fingerprint_helper () {
 	# candidate file-set rules, which coincide for a generated addon.
 	expected="$(mock_python 'print(mock.module_fingerprint("Details"))')"
 
-	printed="$(wowam-murmur2 --quiet --addon "${RETAIL_ADDONS}/Details")"
+	printed="$(wowam --quiet fingerprint --addon "${RETAIL_ADDONS}/Details")"
 	check 'C and Python folder fingerprints agree (--addon)' \
 		test "${printed}" = "${expected}"
 
-	printed="$(wowam-murmur2 --quiet --folder "${RETAIL_ADDONS}/Details")"
+	printed="$(wowam --quiet fingerprint --folder "${RETAIL_ADDONS}/Details")"
 	check 'C and Python folder fingerprints agree (--folder)' \
 		test "${printed}" = "${expected}"
 }
@@ -895,9 +895,9 @@ main () {
 		command -v "${suite}" >/dev/null 2>&1 || bail "missing ${suite}"
 	done
 
-	if [[ ! -x ${REPO_ROOT}/build/wowam-murmur2 ]]
+	if [[ ! -x ${REPO_ROOT}/build/wowam ]]
 	then
-		bail 'build/wowam-murmur2 is missing; run make first'
+		bail 'build/wowam is missing; run make first'
 	fi
 
 	setup_sandbox

@@ -39,7 +39,7 @@ Sorting is why the result does not depend on directory iteration order. Unsigned
 
 This is the part that is only partly known. =wowam= implements the two best candidates and offers both.
 
-- =--addon= (=wowam_murmur2_fingerprint_addon()=) :: the manifest walk. Every =.toc= in the folder, every path those =.toc= files list, and - following =Script= and =Include= elements - everything reachable from the =.xml= files among them. Load conditions in square brackets are stripped, entries that do not exist are skipped, and a reference that climbs out of the addon folder is ignored.
+- =--addon= (=wowam_murmur2_fingerprint_addon()=, the default for =adopt=) :: the manifest walk. Every =.toc= in the folder, every path those =.toc= files list, and - following =Script= and =Include= elements - everything reachable from the =.xml= files among them. Load conditions in square brackets are stripped, entries that do not exist are skipped, and a reference that climbs out of the addon folder is ignored.
 - =--folder= (=wowam_murmur2_fingerprint_folder()=) :: the extension filter. Every file under the folder, recursively, whose extension is in a list that defaults to =toc,lua=.
 
 =adopt= computes both for every unmanaged folder and posts both, because they disagree often enough to matter and an extra integer in a request body costs nothing.
@@ -95,20 +95,20 @@ Either way the practical ceiling is visible in the measurement: of 140 real fold
 
 * How to extend the search
 
-=wowam-murmur2= exists partly to make this repeatable without recompiling:
+The =fingerprint= command exists partly to make this repeatable without recompiling:
 
 #+begin_src sh
 # The two implemented rules, for one folder
-wowam-murmur2 --addon  '_retail_/Interface/AddOns/DBM-Core'
-wowam-murmur2 --folder '_retail_/Interface/AddOns/DBM-Core'
+wowam fingerprint --addon  '_retail_/Interface/AddOns/DBM-Core'
+wowam fingerprint --folder '_retail_/Interface/AddOns/DBM-Core'
 
 # A different contributing file set
-wowam-murmur2 --folder -e toc,lua,xml,tga DBM-Core
-wowam-murmur2 --folder --no-recurse DBM-Core
+wowam fingerprint --folder --extensions toc,lua,xml,tga DBM-Core
+wowam fingerprint --folder --no-recurse DBM-Core
 
 # One file, and the raw hash underneath
-wowam-murmur2 DBM-Core/DBM-Core.toc
-wowam-murmur2 --raw --seed 0 DBM-Core/DBM-Core.toc
+wowam fingerprint DBM-Core/DBM-Core.toc
+wowam fingerprint --raw --seed 0 DBM-Core/DBM-Core.toc
 #+end_src
 
 To score a new rule, compute a fingerprint per folder, post them all in one request, and count =exactFingerprints=:
@@ -129,7 +129,7 @@ Three different kinds of confidence, worth keeping distinct.
 
 *Published values.* =tests/test-murmur2.c= pins the fold to eight fingerprints taken from CurseForge file records - =BrinyBest=, =!BugGrabber= and the six =MaxDps= class modules. These are the only vectors in the suite that come from the service, and they are what would catch a wrong fold.
 
-*Two implementations agreeing.* The integration suite's mock server has its own MurmurHash2, its own normalisation and its own fold, in =tests/mock-curseforge.py=, transcribed independently of the C. It derives each module's fingerprint from the bytes it generated, and =wowam adopt= computes the same value locally; a match means both implementations agree on real file contents through the real code path.
+*Two implementations agreeing.* The integration suite's mock server has its own MurmurHash2, its own normalisation and its own fold, in =tests/mock-curseforge.py=, transcribed independently of the C. It derives each module's fingerprint from the bytes it generated, and both =wowam adopt= and =wowam fingerprint= compute the same value locally; a match means both implementations agree on real file contents through the real code path.
 
 *Internal consistency.* The remaining cases - the derivable empty-input vector, the whitespace set, invariance across line endings, the manifest walk's handling of load conditions and =..= references, order independence of the fold, and that sorting is unsigned - check the implementation against itself.
 
