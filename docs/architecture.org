@@ -25,9 +25,57 @@ The one thing shell cannot do is hash a file with a non-standard MurmurHash2 var
 
 Keeping the hash in its own binary also makes it testable on its own terms and usable on its own, which is what makes the validation procedure in [[file:fingerprinting.org][fingerprinting.org]] possible.
 
+* The filesystem layer
+
+Every operation that touches the installation goes through an =fs_*= function. With no =--host= they run the command locally; with one they run it over SSH. Nothing above that layer knows which is happening.
+
+| Function | Does |
+|----------+------|
+| =fs_exec= | Runs a command, with stdin closed |
+| =fs_exec_with_stdin= | Same, for the one caller that pipes data across |
+| =fs_is_dir=, =fs_is_file=, =fs_exists= | Tests |
+| =fs_mkdir_p=, =fs_read_file= | The obvious things |
+| =fs_list_dirs= | Immediate subdirectories, optionally glob-filtered |
+| =fs_have_trash=, =fs_remove_tree= | Deletion, recoverable when possible |
+| =fs_extract= | Extracts a locally downloaded archive over there |
+| =fs_stage_tocs= | Makes every =.toc= readable here, for fingerprinting |
+| =discover_wow_paths= | Searches the known install layouts |
+
+A few decisions inside it are worth knowing about.
+
+** Quoting
+
+Remote commands are assembled by =shell_quote=, which wraps each argument in single quotes and escapes embedded ones by closing, escaping and reopening. That is the only form that is safe for every byte, and it has to be: the canonical path on this setup is
+
+#+begin_example
+~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/2555556235/pfx/drive_c/Program Files (x86)/World of Warcraft
+#+end_example
+
+with spaces and parentheses in it. Locally the same arguments are passed as a real argv, so both sides behave identically.
+
+** ssh and stdin
+
+=ssh= reads the invoking shell's stdin unless told not to. Inside a =while read= loop fed by a process substitution that is fatal: the first =ssh= call drains the listing and the loop ends after one iteration. The symptom is subtle - with two flavors installed, =wowam flavors= printed only one.
+
+So =fs_exec= passes =-n=, and the single caller that really does feed the remote command something - =fs_extract=, piping an archive - uses =fs_exec_with_stdin= instead. The test suite's =ssh= shim honours =-n= and otherwise drains stdin the way real =ssh= does, which is what makes it catch a regression here; removing the =-n= fails eight assertions.
+
+** One connection
+
+=setup_remote= opens a =ControlMaster= connection and a remote work directory once, and =cleanup= tears both down. Without it, =adopt= on a 140-addon installation would pay a full TCP and SSH handshake per call.
+
+** Bulk reads go through tar
+
+Fingerprinting needs the file bytes locally. One =ssh= call per =.toc= file would be a few hundred round trips, so =fs_stage_tocs= has the remote side =find= them and stream them through =tar= in one call, then unpacks them into the work directory. The staged tree has the same =<Folder>/<file>.toc= shape as the real one, so the code that walks it does not care which it got.
+
+** Extraction copies before unzipping
+
+=unzip= needs to seek, so it cannot read an archive from a pipe. =fs_extract= copies the archive into the remote work directory, extracts it there and removes it, rather than trying to stream it into =unzip=.
+
 * Data flow
 
 ** install
+
+Everything on the left of the extraction step happens where =wowam= runs; only the last three touch the game's machine.
 
 #+begin_example
 reference ──► resolve_mod_id        GET /v1/mods/search?slug=…   (or a literal id)
@@ -41,7 +89,7 @@ reference ──► resolve_mod_id        GET /v1/mods/search?slug=…   (or a l
           ──► validate_archive      refuse absolute or .. paths
           ──► archive_top_level_dirs
           ──► remove old folders    whatever the previous state entry claimed
-          ──► unzip -o              into <flavor>/Interface/AddOns
+          ──► fs_extract             into <flavor>/Interface/AddOns, local or remote
           ──► state_put             project, file, and the folders just created
 #+end_example
 
@@ -51,13 +99,17 @@ reference ──► resolve_mod_id        GET /v1/mods/search?slug=…   (or a l
 
 ** adopt
 
-Every folder under =Interface/AddOns= that no state entry claims is fingerprinted - every =*.toc= in it - and the whole set is posted to =/v1/fingerprints/1= in one request. Each =exactMatches[]= entry yields a project id and a module list, which is intersected with what is on disk and written to the state file.
+The AddOns directory is listed once into =ADDON_FOLDERS=, because the match-filtering step would otherwise make one membership test per module. Every folder no state entry claims is fingerprinted - every =*.toc= in it, staged locally first if the installation is remote - and the whole set is posted to =/v1/fingerprints/1= in one request. Each =exactMatches[]= entry yields a project id and a module list, which is intersected with what is on disk and written to the state file.
+
+Afterwards =adopt= re-checks which of the folders it set out to claim are still unowned and prints the count. A match only claims the folders its own file record lists, so an addon whose module set changed between releases can leave siblings behind; this makes that visible instead of silent.
 
 * Design decisions
 
-** One state file per flavor
+** One state file per flavor, per machine
 
 Retail and Classic Era are different installations of different addons that happen to share a parent directory. Keying state by flavor directory rather than by addon means the two never interfere, =remove= on one cannot touch the other, and deleting a flavor's state is one =rm=.
+
+The same reasoning applies across machines, so the flavor file sits under a scope directory: =local/= for this machine, =hosts/<host>/= for a remote one. The host name is a scope, not a path, so =state_scope= folds anything that is not alphanumeric into an underscore.
 
 The file is YAML because it is the format to read by hand when something is wrong, and because =yq= is already a dependency.
 
@@ -90,7 +142,10 @@ CurseForge's =modules= array names an addon's folders, but the archive is what a
 | =unzip= | Addon archives |
 | GLib | =g_autoptr=, =GOptionContext=, =g_file_get_contents= in the helper |
 | =trash= | Optional; recoverable deletes |
+| =ssh=, =tar= | Only for =--host= |
 | =shellcheck=, =python3= | Tests only |
+
+On the remote machine: =unzip=, =find=, =tar= and a POSIX =sh=. Optionally =trash=.
 
 =yq= is doing double duty: parsing JSON responses and maintaining YAML state. That is the whole reason there is no second data tool here.
 
@@ -101,3 +156,4 @@ CurseForge's =modules= array names an addon's folders, but the archive is what a
 - *Other sources* :: TukUI's API (=https://api.tukui.org/v1/addon/<slug>=) needs no key at all, and many addons publish GitHub releases. Both would slot in behind =latest_file_id= and =resolve_download_url=.
 - *Parallel update checks* :: =collect_updates= is one sequential request per addon. =parallel= would shorten it, at the cost of the ordered output the current code relies on.
 - *Fuzzy adopt* :: =/v1/fingerprints/fuzzy/{gameId}=, for folders whose contents have drifted from any published file.
+- *More install layouts* :: =discover_wow_paths= is one =set --= list. Steam library folders outside the default location would need =libraryfolders.vdf= parsing, which is the only reason they are not in it.

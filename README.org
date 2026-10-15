@@ -12,6 +12,8 @@
 
 It is a Bash script plus one small C helper. The script does the API work with =curl= and =yq=; the helper computes the MurmurHash2 fingerprints CurseForge uses to recognise an addon folder it did not install itself.
 
+It also works over SSH. =--host mob-zach= runs every filesystem operation on that machine while the API calls, the downloads and the state stay here, which is the natural shape for a desktop that keeps its games somewhere else.
+
 Every endpoint, game id, class id and =gameVersionTypeId= in here was taken out of the shipped CurseForge AppImage rather than guessed. See [[file:docs/curseforge-api.org][docs/curseforge-api.org]] for where each one came from.
 
 * Why
@@ -21,6 +23,8 @@ The official client is an Electron shell around a .NET agent, and the agent has 
 * Requirements
 
 Runtime: =bash= 5.x, =curl=, =yq= (mikefarah, v4), =unzip=. =trash= is used for deletions when present, =rm -rf= otherwise.
+
+For =--host=: =ssh= and =tar= here, and =unzip=, =find= and =tar= on the remote machine. No API key, =curl= or =yq= is needed over there - downloads happen locally and only the archive is pushed across. Install =trash-cli= on the remote if you want its deletions to be recoverable too.
 
 Build: =gcc=, GNU =make=, =pkg-config=, GLib 2.x development headers. Tests additionally want =shellcheck= and =python3=.
 
@@ -60,18 +64,28 @@ The desktop client ships its own key hardcoded in its JavaScript bundle. Do not 
 
 #+begin_src yaml
 api_key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-wow_path: /games/World of Warcraft
+host: mob-zach                       # omit, or 'local', for this machine
 flavor: retail
+# wow_path: /games/World of Warcraft # omit to auto-detect
 #+end_src
 
-=WOWAM_API_KEY= and =WOWAM_WOW_PATH= override the file; =--wow-path=, =--flavor= and =--type-id= override both.
+=WOWAM_API_KEY=, =WOWAM_HOST= and =WOWAM_WOW_PATH= override the file; =--host=, =--wow-path=, =--flavor= and =--type-id= override both. =--host local= is how you get back to this machine when the file names a remote one.
 
-State is one YAML file per flavor under =~/.local/state/wowam/=, named after the flavor directory, e.g. =_retail_.yaml=. It is plain YAML on purpose: if =wowam= gets something wrong you can fix it in an editor.
+With no =wow_path=, the Flatpak Steam, native Steam, Lutris and Wine layouts are searched for a directory holding =_retail_= and friends. On a Proton-installed Battle.net that is a path nobody wants to type:
+
+#+begin_src text
+~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/2555556235/pfx/drive_c/Program Files (x86)/World of Warcraft
+#+end_src
+
+=wowam detect= prints what the search finds.
+
+State is one YAML file per flavor under =~/.local/state/wowam/=, in =local/= for this machine and =hosts/<host>/= for a remote one, so the same flavor on two machines never shares a file. It is plain YAML on purpose: if =wowam= gets something wrong you can fix it in an editor.
 
 * Use
 
 #+begin_src sh
-# What is installed, and which flavors wowam recognises
+# Where is it, and which flavors does wowam recognise
+wowam detect
 wowam flavors
 
 # Find and install
@@ -87,6 +101,11 @@ wowam --flavor retail update
 
 # Remove it again
 wowam --flavor retail --yes remove deadly-boss-mods
+
+# All of the above, against another machine
+wowam --host mob-zach flavors
+wowam --host mob-zach --flavor retail adopt
+wowam --host mob-zach --flavor retail update
 #+end_src
 
 =wowam --help= lists every command and option with examples.
@@ -102,10 +121,13 @@ wowam --flavor retail --yes remove deadly-boss-mods
 
 * Status
 
-Working, and covered by 85 integration assertions against a mock API plus a GTest suite for the hash. Two things are worth knowing before trusting it:
+Working, and covered by 134 integration assertions against a mock API plus a GTest suite for the hash. The local and the SSH paths are both exercised; install, update, adopt and remove have additionally been run against a real 140-addon installation over SSH.
+
+Three things are worth knowing before trusting it:
 
 - The =_classic_= directory is reused by each Classic progression expansion, so its =gameVersionTypeId= is a default, not a fact. Check =wowam flavors= and pass =--type-id= if it is wrong.
 - The fingerprint normalisation used by =adopt= is reconstructed, not documented. It is the one part that may need adjusting against the live API. See [[file:docs/fingerprinting.org][docs/fingerprinting.org]].
+- =adopt= claims the folders the matched file record lists; if an addon's module set changed between releases, siblings can be left unclaimed. It prints how many folders it could not claim, so this is visible rather than silent.
 
 * Licence
 

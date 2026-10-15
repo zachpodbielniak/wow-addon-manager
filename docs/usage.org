@@ -14,11 +14,21 @@ wowam [OPTIONS] <command> [ARGUMENTS]
 
 * Concepts
 
+** Where the installation is
+
+=wowam= separates the two machines involved. The API calls, the downloads, the checksums, the fingerprint hashing and the state file always happen where =wowam= runs. Only the filesystem operations - listing flavors, creating =Interface/AddOns=, extracting an archive, deleting a folder - happen where the game is.
+
+With no =--host= those are the same machine. With one, every filesystem operation is routed over a single multiplexed SSH connection. The remote side needs =unzip=, =find= and =tar=; it does not need =curl=, =yq=, an API key, or =wowam= itself.
+
+If no path is configured, =wowam= looks for one. The layouts it searches, in order, are Flatpak Steam Proton prefixes, Flatpak Steam's =common=, native Steam's prefixes and =common=, =~/.steam=, Lutris's =~/Games/battlenet=, =~/Games=, =~/.wine= and =/opt=. A directory counts as an installation when it holds at least one =_flavor_= subdirectory. One hit is used silently; several make =wowam= stop and ask for =--wow-path=. =wowam detect= shows the result of that search on its own.
+
 ** Flavor
 
 World of Warcraft keeps each client build in its own directory under the installation root: =_retail_=, =_classic_era_=, =_classic_=, and the test realms that go with them. CurseForge calls these flavors and identifies each with a =gameVersionTypeId=. An addon published for Retail is a different file from the same addon published for Classic Era, so every =wowam= operation is scoped to exactly one flavor.
 
-=wowam= maps a directory name to a flavor key, and a flavor key to a =gameVersionTypeId=. Run =wowam flavors= to see what it found. If only one flavor is installed, =wowam= uses it without being told; otherwise pass =--flavor= or set =flavor:= in the configuration file.
+Each flavor directory contains a =.flavor.info= file in which Blizzard records the product code - =wow=, =wow_classic_era=, =wow_classic_beta= and so on. =wowam= prefers that code over the directory name, because Blizzard writes it and the directory name is only a convention; it falls back to the directory name when the file is missing, and says so in =wowam flavors=.
+
+A flavor key then maps to a =gameVersionTypeId=. Run =wowam flavors= to see what it found. If only one flavor is installed, =wowam= uses it without being told; otherwise pass =--flavor= or set =flavor:= in the configuration file.
 
 ** Managed addon
 
@@ -36,15 +46,27 @@ Commands that name an addon accept any of:
 
 * Commands
 
+** detect
+
+Prints every directory that looks like a World of Warcraft installation, which is what to run when =wowam= says it cannot find one or cannot choose between several. Exits non-zero when nothing is found.
+
+Needs no API key.
+
+#+begin_src sh
+wowam detect
+wowam --host mob-zach detect
+#+end_src
+
 ** flavors
 
-Lists every =_*_= directory under the installation root with the flavor key and =gameVersionTypeId= =wowam= would use for it. Directories it does not recognise are listed as such rather than guessed at. A missing =.flavor.info= file is flagged, because that usually means the directory is not actually a game client.
+Prints the host and path it resolved, then every =_*_= directory under the installation root with its flavor key, =gameVersionTypeId= and =.flavor.info= product code. Directories it does not recognise are listed as such rather than guessed at, and a flavor resolved from the directory name because =.flavor.info= was missing is flagged.
 
 Needs no API key.
 
 #+begin_src sh
 wowam flavors
 wowam --wow-path '/games/World of Warcraft' flavors
+wowam --host mob-zach flavors
 #+end_src
 
 ** search
@@ -114,7 +136,9 @@ wowam --flavor retail --dry-run remove details
 
 Fingerprints every addon folder =wowam= does not already manage and asks CurseForge which project each one belongs to, then records the matches. This is how you migrate off the CurseForge client without reinstalling everything.
 
-Folders CurseForge does not recognise - Blizzard's own addons, anything hand-written, anything from another source - simply do not match and are left alone.
+Folders CurseForge does not recognise - Blizzard's own addons, anything hand-written, anything from another source - simply do not match and are left alone. =adopt= reports how many folders it could not claim, so an addon it only partly recognised is visible rather than silent.
+
+Over SSH the =.toc= files are fetched in a single =tar= stream rather than one connection per file, because a real installation has a few hundred of them.
 
 #+begin_src sh
 wowam --flavor retail --dry-run adopt
@@ -135,7 +159,8 @@ wowam fingerprint '_retail_/Interface/AddOns/DBM-Core/DBM-Core.toc'
 
 | Option | Meaning |
 |--------+---------|
-| =-p=, =--wow-path DIR= | World of Warcraft installation root, the directory containing =_retail_= and friends |
+| =-H=, =--host DEST= | ssh destination holding the installation; =local= means this machine |
+| =-p=, =--wow-path DIR= | World of Warcraft installation root, the directory containing =_retail_= and friends. Omit to auto-detect |
 | =-f=, =--flavor NAME= | Flavor to act on, as a flavor key (=retail=) or a directory name (=_retail_=) |
 | =-t=, =--type-id N= | Override the =gameVersionTypeId= for the chosen flavor |
 | =-s=, =--page-size N= | Results per page for =search= (default 20) |
@@ -152,8 +177,10 @@ wowam fingerprint '_retail_/Interface/AddOns/DBM-Core/DBM-Core.toc'
 | Variable | Meaning |
 |----------+---------|
 | =WOWAM_API_KEY= | CurseForge Core API key |
+| =WOWAM_HOST= | ssh destination holding the installation |
 | =WOWAM_WOW_PATH= | World of Warcraft installation root |
 | =WOWAM_API_BASE= | API base URL; exists for the test suite, leave it unset otherwise |
+| =WOWAM_SSH= | ssh program to run; exists for the test suite, leave it unset otherwise |
 | =XDG_CONFIG_HOME= | Configuration lives in =$XDG_CONFIG_HOME/wowam/config.yaml= |
 | =XDG_STATE_HOME= | State lives in =$XDG_STATE_HOME/wowam/= |
 
@@ -163,20 +190,22 @@ wowam fingerprint '_retail_/Interface/AddOns/DBM-Core/DBM-Core.toc'
 
 #+begin_src yaml
 api_key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-wow_path: /games/World of Warcraft
+host: mob-zach                       # omit, or 'local', for this machine
 flavor: retail
+# wow_path: /games/World of Warcraft # omit to auto-detect
 #+end_src
 
-Precedence, highest first: command line option, environment variable, configuration file.
+Precedence, highest first: command line option, environment variable, configuration file. =--host local= overrides a =host:= in the file, which is how you work on this machine without editing it.
 
 * State files
 
-One file per flavor directory, e.g. =~/.local/state/wowam/_retail_.yaml=:
+One file per flavor directory, under =local/= for this machine and =hosts/<host>/= for a remote one - so =~/.local/state/wowam/local/_retail_.yaml= or =~/.local/state/wowam/hosts/mob-zach/_retail_.yaml=:
 
 #+begin_src yaml
 flavor: retail
 flavor_dir: _retail_
 game_version_type_id: 517
+host: mob-zach
 wow_path: /games/World of Warcraft
 addons:
   deadly-boss-mods:
@@ -207,3 +236,7 @@ Entries created by =adopt= carry =adopted: true= and no file name or date, becau
 The =_classic_= directory is reused by each Classic progression expansion, so the =gameVersionTypeId= =wowam= defaults to for it will eventually be a release behind. =wowam flavors= marks it; =--type-id= fixes it. The list of ids is in [[file:curseforge-api.org][curseforge-api.org]].
 
 Some projects do not permit API downloads of their files. =install= fails with a message pointing at curseforge.com rather than installing something wrong.
+
+=adopt= records the folders named by the file record CurseForge matched. If an addon renamed or dropped a module between releases, the folders from the other release stay unclaimed, and a later =remove= will not delete them. The count =adopt= prints at the end is how you notice; reinstalling the addon with =install= resets its folder list from the archive, which is authoritative.
+
+Over SSH, deletions are only recoverable if =trash= is installed on the remote machine. =wowam= uses it when it is there and =rm -rf= when it is not.

@@ -54,6 +54,19 @@ Observed verbatim as an object literal in both =background.js= and =desktop.js=:
 
 Observed as string constants in the native agent (=kWoWProcessesToFlavorsMappings= and neighbours): =_retail_=, =_classic_=, =_classic_era_=, =_classic_ptr_=, =_classic_era_ptr_=, =_classic_beta_=, =_classic_alpha_=, =_classic_titan_=. The agent also names a flavor marker file, =kWoWFlavorInfoFile=, which is =.flavor.info= in each flavor directory.
 
+*** .flavor.info
+
+Verified against a real installation. The file is two CRLF-terminated lines: a typed header and the product code.
+
+#+begin_example
+Product Flavor!STRING:0
+wow
+#+end_example
+
+=_retail_= holds =wow=; =_classic_beta_= holds =wow_classic_beta=. The product codes =wow_anniversary=, =wow_beta=, =wow_classic=, =wow_classic_beta=, =wow_classic_era=, =wow_classic_era_ptr=, =wow_classic_ptr= and =wow_classic_titan= are observed in the agent's string table, and =wow= is observed in the file itself; the mapping from each code to a flavor key is *inferred*, the same inference as for the directory names.
+
+=wowam= prefers this code over the directory name, because Blizzard writes it and the directory name is only a convention. It falls back to the directory name when the file is absent or the code is one it does not recognise, and reports which happened.
+
 =_ptr_= and =_xptr_= are *inferred*: real retail installations have them, but the agent's string table does not list them. =wowam= maps both to Retail.
 
 The mapping from =_classic_= to a =gameVersionTypeId= is *inferred* and inherently unstable: Blizzard reuses that one directory for whichever Classic progression expansion is current, so it has meant Wrath, then Cataclysm, then Mists in turn. =wowam= defaults it to =wow_classic_mop= on the grounds that =_classic_titan_= has its own directory, and exposes =--type-id= to correct it.
@@ -123,3 +136,4 @@ That is why =_retail_= and =MurmurHash2= appear in the agent and not in the Java
 - A =404= on =/v1/mods/{id}= means the project id, not the endpoint.
 - An addon that =search= finds but =install= cannot get a file for is almost always a flavor mismatch: check =wowam flavors= and =wowam info=.
 - If =_classic_= stops resolving, the progression expansion rolled over. Get the current list from =GET /v1/games/1/version-types= and update the table in =bin/wowam=.
+- If a new product code turns up in =.flavor.info=, =wowam flavors= will fall back to the directory name and say so. Add the code to =FLAVOR_PRODUCTS= in =bin/wowam=.

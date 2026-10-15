@@ -29,6 +29,10 @@ MurmurHash2, 32-bit, by Austin Appleby, with two deviations:
 
 Consequence: if =adopt= reports =CurseForge matched 0 file(s)= on a directory full of addons the CurseForge client installed, the algorithm is wrong, not your installation. See [[*Validating against the live API]].
 
+** Getting the bytes
+
+Hashing needs the file contents, which is a problem when the installation is on another machine. =fs_stage_tocs= has the remote side =find= every =.toc= under =Interface/AddOns= and stream them through =tar= in one call, then unpacks them into the work directory with the same =<Folder>/<file>.toc= layout. A real installation has a few hundred of them, so the alternative - one SSH round trip per file - is not an alternative.
+
 ** Which file is hashed
 
 =wowam= does not guess. For each unmanaged folder it fingerprints *every* =*.toc= file in that folder and posts all of them. The server matches whichever one it recognises; the rest are simply unmatched. This costs a few extra integers in one request body and removes a whole class of wrong assumption.
@@ -40,6 +44,12 @@ A folder's =<Folder>.toc= is the obvious candidate and is almost certainly the o
 The fingerprint response's =exactMatches[]= gives a project id and the full file record, including that file's =modules[].name= list. =wowam= intersects that list with the folders actually present on disk and records the intersection, because a file record can name folders a given installation does not have.
 
 It then fetches =/v1/mods/{id}= for the project's name and slug, and writes a state entry keyed by slug with =adopted: true=. No download happens: =adopt= claims what is already there rather than replacing it. The next =update= will bring it current.
+
+** The under-claim
+
+That intersection is also the limitation. The match is per file, and a fingerprint that is identical across two releases can match the older one - whose module list is not the one on disk. The folders only the newer release has then stay unclaimed, and a later =remove= will not delete them.
+
+=adopt= therefore re-checks, at the end, which of the folders it set out to claim are still unowned, and prints the count. Folders in that count are either legitimately unmatched - Blizzard's own addons, anything hand-installed - or an addon it only partly recognised. Reinstalling an addon with =install= resets its folder list from the archive, which is authoritative, and is the fix when the count looks wrong.
 
 * Validating against the live API
 

@@ -34,6 +34,10 @@ RETAIL_ADDONS=''
 ERA_ADDONS=''
 CATALOG=''
 TRASH_LOG=''
+SSH_LOG=''
+FAKE_HOME=''
+STEAM_WOW_DIR=''
+WOWAM_TEST_SCOPE=''
 
 # --------------------------------------------------------------------------
 # Harness
@@ -197,6 +201,12 @@ setup_sandbox () {
 	ERA_ADDONS="${WOW_DIR}/_classic_era_/Interface/AddOns"
 	CATALOG="${SANDBOX}/catalog.json"
 	TRASH_LOG="${SANDBOX}/trash.log"
+	SSH_LOG="${SANDBOX}/ssh.log"
+
+	# A second installation in the exact layout a Proton-installed Battle.net
+	# produces under Flatpak Steam, used to test path auto-detection.
+	FAKE_HOME="${SANDBOX}/home"
+	STEAM_WOW_DIR="${FAKE_HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/2555556235/pfx/drive_c/Program Files (x86)/World of Warcraft"
 
 	mkdir -p -- "${RETAIL_ADDONS}" "${ERA_ADDONS}" "${SANDBOX}/bin"
 	printf '!Flavor\nwow\n' > "${WOW_DIR}/_retail_/.flavor.info"
@@ -204,6 +214,90 @@ setup_sandbox () {
 
 	# A directory wowam must ignore rather than guess at.
 	mkdir -p -- "${WOW_DIR}/_madeup_/Interface/AddOns"
+
+	# An addon with no CurseForge project, the way Blizzard's own and any
+	# hand-installed addon look to adopt.
+	mkdir -p -- "${RETAIL_ADDONS}/HandRolledAddon"
+	printf '## Interface: 110007\r\n## Title: Hand Rolled\r\n' \
+		> "${RETAIL_ADDONS}/HandRolledAddon/HandRolledAddon.toc"
+
+	mkdir -p -- "${STEAM_WOW_DIR}/_retail_/Interface/AddOns"
+	printf 'Product Flavor!STRING:0\r\nwow\r\n' \
+		> "${STEAM_WOW_DIR}/_retail_/.flavor.info"
+
+	# Stand in for ssh.  Strips the options wowam passes, treats the first
+	# bare argument as the destination and the rest as the remote command,
+	# then runs that command here.  This exercises the real remote code path,
+	# including the quoting, without needing a second machine.
+	cat > "${SANDBOX}/bin/fake-ssh" <<-'SHIM'
+	#!/usr/bin/env bash
+	set -o errexit
+	set -o nounset
+
+	destination=''
+	remote_command=''
+	close_stdin=0
+
+	while [[ $# -gt 0 ]]
+	do
+		case ${1} in
+			-o | -O | -b | -c | -i | -l | -p)
+				shift 2
+				;;
+			-n)
+				# Real ssh redirects stdin from /dev/null for -n, and code
+				# that forgets it breaks in ways only a loop reveals.
+				close_stdin=1
+				shift
+				;;
+			--)
+				shift
+				;;
+			-*)
+				shift
+				;;
+			*)
+				if [[ -z ${destination} ]]
+				then
+					destination="${1}"
+				else
+					remote_command="${remote_command:+${remote_command} }${1}"
+				fi
+				shift
+				;;
+		esac
+	done
+
+	printf '%s :: %s\n' "${destination}" "${remote_command}" \
+		>> "${WOWAM_TEST_SSH_LOG}"
+
+	# No command means this was the ControlMaster or -O exit call.
+	if [[ -z ${remote_command} ]]
+	then
+		exit 0
+	fi
+
+	if [[ ${close_stdin} -eq 1 ]]
+	then
+		exec sh -c "${remote_command}" < /dev/null
+	fi
+
+	# Without -n, real ssh forwards stdin to the remote command, draining it
+	# from the caller whether the command reads it or not.  Reproducing that
+	# is what makes this shim catch a forgotten -n inside a read loop.
+	if [[ -t 0 ]]
+	then
+		exec sh -c "${remote_command}"
+	fi
+
+	buffer="$(mktemp)"
+	cat > "${buffer}"
+	status=0
+	sh -c "${remote_command}" < "${buffer}" || status=$?
+	rm -f -- "${buffer}"
+	exit "${status}"
+	SHIM
+	chmod +x "${SANDBOX}/bin/fake-ssh"
 
 	# Stand in for GNU trash so the delete path is exercised without putting
 	# anything in the invoking user's trash can.
@@ -229,6 +323,7 @@ setup_sandbox () {
 	export XDG_STATE_HOME="${SANDBOX}/state"
 	export XDG_CACHE_HOME="${SANDBOX}/cache"
 	export WOWAM_TEST_TRASH_LOG="${TRASH_LOG}"
+	export WOWAM_TEST_SSH_LOG="${SSH_LOG}"
 	export WOWAM_API_KEY='test-key'
 	export WOWAM_WOW_PATH="${WOW_DIR}"
 	export PATH="${SANDBOX}/bin:${REPO_ROOT}/bin:${REPO_ROOT}/build:${PATH}"
@@ -275,8 +370,10 @@ run_wowam () {
 	printf '%s\n' "${LAST_OUTPUT}" > "${SANDBOX}/last-output.txt"
 }
 
+# State is scoped per machine: local/ for this one, hosts/<host>/ for a
+# remote one.  WOWAM_TEST_SCOPE lets the ssh group look in the right place.
 state_file () {
-	printf '%s\n' "${XDG_STATE_HOME}/wowam/${1}.yaml"
+	printf '%s\n' "${XDG_STATE_HOME}/wowam/${WOWAM_TEST_SCOPE:-local}/${1}.yaml"
 }
 
 # --------------------------------------------------------------------------
@@ -401,6 +498,9 @@ test_update () {
 	# Updating a name wowam does not manage must warn, not crash.
 	run_wowam --flavor retail update not-managed-here
 	check 'update of unmanaged addon warns' file_contains "${SANDBOX}/last-output.txt" 'not managed'
+
+	# Put the catalogue back so later groups start from a known release.
+	write_catalog "$(catalog_initial)"
 }
 
 test_flavor_isolation () {
@@ -430,9 +530,16 @@ test_adopt () {
 	run_wowam --flavor retail adopt
 	check 'adopt exits zero' test "${LAST_STATUS}" -eq 0
 	check 'adopt claims details' file_contains "$(state_file '_retail_')" '61284'
+	check 'adopt reports what it could not claim' \
+		file_contains "${SANDBOX}/last-output.txt" '1 folder(s) still unmanaged'
+	check 'adopt left the unmatched folder alone' \
+		dir_exists "${RETAIL_ADDONS}/HandRolledAddon"
+	check 'adopt did not claim the unmatched folder' \
+		bash -c '! grep -qsF "HandRolledAddon" "'"$(state_file '_retail_')"'"'
 
 	run_wowam --flavor retail adopt
-	check 'second adopt finds nothing new' file_contains "${SANDBOX}/last-output.txt" 'already managed'
+	check 'second adopt matches nothing new' \
+		file_contains "${SANDBOX}/last-output.txt" 'CurseForge matched 0 file(s)'
 }
 
 test_fingerprint_helper () {
@@ -487,6 +594,186 @@ test_undistributable_file () {
 	check 'undistributable file fails cleanly' test "${LAST_STATUS}" -ne 0
 	check 'message points at curseforge.com' file_contains "${SANDBOX}/last-output.txt" 'curseforge.com'
 	check 'no partial folder was left behind' dir_missing "${RETAIL_ADDONS}/NoDownload"
+}
+
+test_auto_detection () {
+	local saved="${WOWAM_WOW_PATH}"
+
+	unset WOWAM_WOW_PATH
+
+	# The fake HOME holds exactly one installation, in the Flatpak Steam
+	# Proton layout, so detect must find it and the other commands must use
+	# it without being told where it is.
+	HOME="${FAKE_HOME}" run_wowam detect
+	check 'detect exits zero' test "${LAST_STATUS}" -eq 0
+	check 'detect finds the flatpak steam install' \
+		file_contains "${SANDBOX}/last-output.txt" 'com.valvesoftware.Steam'
+	check 'detect reports the wow directory' \
+		file_contains "${SANDBOX}/last-output.txt" 'World of Warcraft'
+
+	HOME="${FAKE_HOME}" run_wowam flavors
+	check 'auto-detected path is used' test "${LAST_STATUS}" -eq 0
+	check 'auto-detected install has retail' \
+		file_contains "${SANDBOX}/last-output.txt" '_retail_'
+	check 'flavor.info product is reported' \
+		file_contains "${SANDBOX}/last-output.txt" 'wow'
+
+	# An empty HOME has nothing to find, and the error must say so rather
+	# than reporting a missing directory.
+	HOME="${SANDBOX}/empty-home" run_wowam detect
+	check 'detect fails when nothing is installed' test "${LAST_STATUS}" -ne 0
+	check 'detect says nothing was found' \
+		file_contains "${SANDBOX}/last-output.txt" 'no World of Warcraft installation found'
+
+	export WOWAM_WOW_PATH="${saved}"
+}
+
+test_flavor_info_product () {
+	run_wowam --wow-path "${WOW_DIR}" flavors
+	check 'product code is shown for retail' \
+		file_contains "${SANDBOX}/last-output.txt" 'wow'
+
+	# With the marker file gone the flavor has to come from the directory
+	# name, and wowam must say that is what happened.
+	mv -- "${WOW_DIR}/_classic_era_/.flavor.info" "${SANDBOX}/era-flavor.info"
+	run_wowam --wow-path "${WOW_DIR}" flavors
+	check 'missing flavor.info still resolves the flavor' \
+		file_contains "${SANDBOX}/last-output.txt" 'classic_era'
+	check 'missing flavor.info is flagged' \
+		file_contains "${SANDBOX}/last-output.txt" 'inferred from the directory name'
+	mv -- "${SANDBOX}/era-flavor.info" "${WOW_DIR}/_classic_era_/.flavor.info"
+
+	# A product code wowam does not know must not override a directory name
+	# that it does.
+	printf 'Product Flavor!STRING:0\r\nwow_from_the_future\r\n' \
+		> "${SANDBOX}/odd-flavor.info"
+	mv -- "${WOW_DIR}/_retail_/.flavor.info" "${SANDBOX}/retail-flavor.info"
+	cp -- "${SANDBOX}/odd-flavor.info" "${WOW_DIR}/_retail_/.flavor.info"
+	run_wowam --wow-path "${WOW_DIR}" flavors
+	check 'unknown product falls back to the directory name' \
+		file_contains "${SANDBOX}/last-output.txt" 'retail'
+	mv -- "${SANDBOX}/retail-flavor.info" "${WOW_DIR}/_retail_/.flavor.info"
+}
+
+# Everything below runs through the fake ssh, so it covers resolve_host, the
+# shell quoting, and every fs_* helper in its remote form.
+test_ssh_flavors () {
+	export WOWAM_SSH="${SANDBOX}/bin/fake-ssh"
+	export WOWAM_TEST_SCOPE='hosts/testhost'
+	: > "${SSH_LOG}"
+
+	run_wowam --host testhost flavors
+	check 'remote flavors exits zero' test "${LAST_STATUS}" -eq 0
+	check 'remote flavors names the host' \
+		file_contains "${SANDBOX}/last-output.txt" 'host:  testhost'
+	check 'remote flavors finds retail' \
+		file_contains "${SANDBOX}/last-output.txt" '_retail_'
+	check 'remote flavors finds classic era' \
+		file_contains "${SANDBOX}/last-output.txt" '_classic_era_'
+	check 'ssh was actually used' file_contains "${SSH_LOG}" 'testhost ::'
+
+	# 'local' in the host position must mean this machine, so that a config
+	# file with a host in it can be overridden.
+	run_wowam --host local flavors
+	check 'host local means this machine' \
+		file_contains "${SANDBOX}/last-output.txt" 'host:  local'
+}
+
+test_ssh_install () {
+	run_wowam --host testhost --flavor retail install deadly-boss-mods
+	check 'remote install exits zero' test "${LAST_STATUS}" -eq 0
+	check 'remote install creates DBM-Core' dir_exists "${RETAIL_ADDONS}/DBM-Core"
+	check 'remote install creates DBM-Raids' dir_exists "${RETAIL_ADDONS}/DBM-Raids"
+	check 'remote install writes the toc' \
+		test -f "${RETAIL_ADDONS}/DBM-Core/DBM-Core.toc"
+	check 'remote state is host scoped' test -f "$(state_file '_retail_')"
+	check 'remote state records the host' \
+		file_contains "$(state_file '_retail_')" 'testhost'
+
+	run_wowam --host testhost --flavor retail list
+	check 'remote list shows the addon' \
+		file_contains "${SANDBOX}/last-output.txt" 'deadly-boss-mods'
+
+	run_wowam --host testhost --flavor retail outdated
+	check 'remote outdated is clean' \
+		file_contains "${SANDBOX}/last-output.txt" 'up to date'
+}
+
+test_ssh_update () {
+	write_catalog "$(catalog_with_dbm_update)"
+
+	run_wowam --host testhost --flavor retail update
+	check 'remote update exits zero' test "${LAST_STATUS}" -eq 0
+	check 'remote update adds DBM-Timers' dir_exists "${RETAIL_ADDONS}/DBM-Timers"
+	check 'remote update drops the renamed folder' \
+		dir_missing "${RETAIL_ADDONS}/DBM-Raids"
+	check 'remote state advanced' file_contains "$(state_file '_retail_')" '200'
+
+	write_catalog "$(catalog_initial)"
+}
+
+test_ssh_adopt () {
+	# Install, then forget, leaving the folder on disk unmanaged.  This is the
+	# path that fetches every .toc in one tar stream, so it covers
+	# fs_stage_tocs as well as the fingerprint round trip.
+	run_wowam --host testhost --flavor retail install details
+	check 'remote details installed' dir_exists "${RETAIL_ADDONS}/Details"
+
+	WOWAM_KEY='details' yq -i 'del(.addons[strenv(WOWAM_KEY)])' \
+		"$(state_file '_retail_')"
+
+	run_wowam --host testhost --flavor retail adopt
+	check 'remote adopt exits zero' test "${LAST_STATUS}" -eq 0
+	check 'remote adopt claims details' \
+		file_contains "$(state_file '_retail_')" '61284'
+	check 'remote adopt staged the toc files' \
+		file_contains "${SSH_LOG}" 'tar -czf'
+}
+
+test_ssh_remove () {
+	: > "${TRASH_LOG}"
+
+	run_wowam --host testhost --flavor retail --yes remove deadly-boss-mods
+	check 'remote remove exits zero' test "${LAST_STATUS}" -eq 0
+	check 'remote remove deletes DBM-Core' dir_missing "${RETAIL_ADDONS}/DBM-Core"
+	check 'remote remove deletes DBM-Timers' dir_missing "${RETAIL_ADDONS}/DBM-Timers"
+	check 'remote remove used trash' file_contains "${TRASH_LOG}" 'DBM-Core'
+	check 'remote remove left details alone' dir_exists "${RETAIL_ADDONS}/Details"
+}
+
+test_ssh_state_isolation () {
+	local remote_state
+	local local_state
+
+	remote_state="$(state_file '_retail_')"
+	local_state="${XDG_STATE_HOME}/wowam/local/_retail_.yaml"
+
+	check 'remote state lives under hosts/' \
+		bash -c '[[ "'"${remote_state}"'" == *"/hosts/testhost/"* ]]'
+	check 'the two state files are different paths' \
+		bash -c '[[ "'"${remote_state}"'" != "'"${local_state}"'" ]]'
+	check 'remote state names the host' \
+		file_contains "${remote_state}" 'host: testhost'
+	check 'local state does not name the host' \
+		bash -c '! grep -qsF "host: testhost" "'"${local_state}"'"'
+}
+
+test_ssh_unreachable () {
+	# A shim that always fails stands in for a host that is down.
+	printf '#!/usr/bin/env bash\nexit 255\n' > "${SANDBOX}/bin/dead-ssh"
+	chmod +x "${SANDBOX}/bin/dead-ssh"
+
+	WOWAM_SSH="${SANDBOX}/bin/dead-ssh" run_wowam --host nowhere flavors
+	check 'unreachable host fails' test "${LAST_STATUS}" -ne 0
+	check 'unreachable host says so' \
+		file_contains "${SANDBOX}/last-output.txt" 'cannot reach'
+}
+
+test_ssh_cleanup () {
+	unset WOWAM_SSH
+	unset WOWAM_TEST_SCOPE
+	WOWAM_TEST_SCOPE=''
+	ok 'ssh overrides cleared'
 }
 
 test_missing_api_key () {
@@ -560,6 +847,16 @@ main () {
 		test_adopt
 		test_fingerprint_helper
 		test_remove
+		test_auto_detection
+		test_flavor_info_product
+		test_ssh_flavors
+		test_ssh_install
+		test_ssh_update
+		test_ssh_adopt
+		test_ssh_remove
+		test_ssh_state_isolation
+		test_ssh_unreachable
+		test_ssh_cleanup
 		test_hostile_archive
 		test_undistributable_file
 		test_missing_api_key

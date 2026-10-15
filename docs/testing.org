@@ -25,13 +25,15 @@ Where the expected values came from, and what they do and do not prove, is in [[
 
 * The integration suite
 
-=tests/test-wowam.sh= drives the real =bin/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 85 assertions across 17 groups.
+=tests/test-wowam.sh= drives the real =bin/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 134 assertions across 26 groups, covering both the local and the SSH code paths.
 
 ** How it isolates itself
 
 - =XDG_CONFIG_HOME=, =XDG_STATE_HOME= and =XDG_CACHE_HOME= are redirected into the sandbox, so the suite cannot see or damage real configuration or state.
 - =WOWAM_API_BASE= points at the mock server, which binds =127.0.0.1= on an ephemeral port and reports it on stdout.
 - A =trash= shim is prepended to =PATH=. It logs what it was asked to delete and then deletes it, so the trash code path is covered without putting anything in the invoking user's trash can.
+- =WOWAM_SSH= points at an =ssh= shim for the remote groups, so they run the real remote code path without a second machine. See [[*The ssh shim]].
+- A second installation is built under a fake =HOME= in the exact Flatpak Steam Proton layout, and the auto-detection group runs with =HOME= pointed at it.
 - The sandbox is one =mktemp -d=, removed by an =EXIT= trap along with the mock server.
 
 ** What it covers
@@ -51,6 +53,15 @@ Where the expected values came from, and what they do and do not prove, is in [[
 | remove | Folders gone, =trash= used, state entry dropped, other addons untouched, unknown addon fails |
 | hostile archive | A =../= archive is refused, and nothing escaped =Interface/AddOns= |
 | undistributable file | Clean failure with a useful message and no partial install |
+| auto-detection | =detect= finds the Flatpak Steam Proton install under a fake HOME, the other commands use it without =--wow-path=, and an empty HOME fails with the right message |
+| flavor.info | The product code is reported; with the file removed the flavor still resolves from the directory name and is flagged; an unknown product code falls back rather than failing |
+| ssh flavors | Both flavors are listed over ssh - the regression guard for the stdin bug below - the host is named, ssh was really used, and =--host local= means this machine |
+| ssh install | Install over ssh creates the folders and the =.toc=, and the state lands under =hosts/= with the host recorded |
+| ssh update | Update over ssh advances the state and drops a renamed module folder |
+| ssh adopt | Adopt over ssh claims the addon, and the =.toc= files came across in one =tar= stream |
+| ssh remove | Remove over ssh deletes the right folders through =trash= and leaves the others |
+| ssh isolation | The remote state path is under =hosts/=, differs from the local one, and only the remote file names the host |
+| ssh unreachable | A host that cannot be reached fails with "cannot reach" rather than a stack of errors |
 | API key | Missing key names the console; a key the server rejects produces the 403 message |
 | wow path | A nonexistent path fails and says which |
 | config file | =api_key=, =wow_path= and =flavor= are read from =config.yaml= |
@@ -92,11 +103,30 @@ The catalogue is re-read on every request, so a test can publish a new addon ver
 
 The key =bad-key= is reserved: the server answers it with =403=, which is how the rejected-key path is tested.
 
+** The ssh shim
+
+=WOWAM_SSH= names the program =wowam= runs instead of =ssh=. The shim the suite installs strips the options =wowam= passes, treats the first bare argument as the destination and the rest as the remote command, logs the pair, and runs the command locally. The remote code path - =resolve_host=, =shell_quote=, every =fs_*= helper in its remote form, the =tar= staging, the archive copy - is therefore the code actually under test.
+
+Two details make it faithful rather than merely convenient:
+
+- It honours =-n= by redirecting the command's stdin from =/dev/null=, and when =-n= is absent it drains stdin into a buffer first and feeds that to the command. Real =ssh= forwards stdin to the remote process whether the process reads it or not, and forgetting =-n= inside a =while read= loop silently ends the loop after one iteration. That bug shipped once and was found against a real host; with the shim as it stands now, removing the =-n= from =ssh_options= fails eight assertions.
+- It accepts and discards =-f=, =-N= and =-O exit=, so the ControlMaster setup and teardown succeed trivially.
+
+What it does not cover is anything specific to a real connection: authentication, a remote shell that is not POSIX, remote =tar= or =unzip= being absent, and latency. Those were checked by hand against a real host.
+
 ** The second hash implementation
 
 The mock has its own MurmurHash2 and its own whitespace normalisation, transcribed independently of =src/murmur2.c=. This is deliberate. It derives each module's fingerprint from the =.toc= bytes it generated, and =wowam adopt= computes the same fingerprint locally with the C helper; a match means the two implementations agree on real file contents through the real code path.
 
 It does not mean either one matches CurseForge. See [[file:fingerprinting.org][fingerprinting.org]].
+
+* What was checked against real machines
+
+The suite is hermetic, so some things can only be confirmed by hand. Against a real installation of 140 addons on another host, over SSH:
+
+- =detect= found the Proton prefix, and =flavors= resolved both =_retail_= (=wow=) and =_classic_beta_= (=wow_classic_beta=) from =.flavor.info=.
+- =adopt= staged 176 =.toc= files in one =tar= stream, fingerprinted them, and posted them to the live =api.curseforge.com=. With a deliberately invalid key that returns 401, which confirms everything up to the API call; the response itself needs a real key.
+- =install=, =outdated=, =update=, =adopt= and =remove= were run end to end against that host with the mock API standing in for CurseForge, using a synthetic addon. Extraction into a path containing spaces and parentheses, the renamed-module cleanup on update, and deletion all behaved correctly, and the host was left with exactly the 140 folders it started with.
 
 * Adding tests
 
