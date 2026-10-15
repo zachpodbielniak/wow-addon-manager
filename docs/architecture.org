@@ -21,9 +21,9 @@ tests/test-wowam.sh       Integration suite driving the real script.
 
 The tool is almost entirely HTTP plumbing: build a query, read some JSON, pick a number, download a zip, unzip it, remember what you unzipped. =curl=, =yq= and =unzip= do all of that, so Bash is the right language and a compiled program would be ceremony.
 
-The one thing shell cannot do is hash a file with a non-standard MurmurHash2 variant. That is thirty lines of C. So it is thirty lines of C, in its own binary, and the script shells out to it - and only for =adopt=, which is the only command that needs it. Every other command works with the helper absent.
+The one thing shell cannot do is fingerprint an addon folder: a non-standard MurmurHash2 over every file a =.toc= chain reaches, folded in sorted order. That is a few hundred lines of C, in its own binary, and the script shells out to it - and only for =adopt=, which is the only command that needs it. Every other command works with the helper absent.
 
-Keeping the hash in its own binary also makes it testable on its own terms and usable on its own, which is what makes the validation procedure in [[file:fingerprinting.org][fingerprinting.org]] possible.
+Keeping it in its own binary also makes it testable on its own terms and usable on its own, which is what made recovering the algorithm possible at all; the method is in [[file:fingerprinting.org][fingerprinting.org]].
 
 * The filesystem layer
 
@@ -38,7 +38,7 @@ Every operation that touches the installation goes through an =fs_*= function. W
 | =fs_list_dirs= | Immediate subdirectories, optionally glob-filtered |
 | =fs_have_trash=, =fs_remove_tree= | Deletion, recoverable when possible |
 | =fs_extract= | Extracts a locally downloaded archive over there |
-| =fs_stage_tocs= | Makes every =.toc= readable here, for fingerprinting |
+| =fs_stage_addon_files= | Makes every =.toc=, =.lua= and =.xml= readable here, for fingerprinting |
 | =discover_wow_paths= | Searches the known install layouts |
 
 A few decisions inside it are worth knowing about.
@@ -65,7 +65,7 @@ So =fs_exec= passes =-n=, and the single caller that really does feed the remote
 
 ** Bulk reads go through tar
 
-Fingerprinting needs the file bytes locally. One =ssh= call per =.toc= file would be a few hundred round trips, so =fs_stage_tocs= has the remote side =find= them and stream them through =tar= in one call, then unpacks them into the work directory. The staged tree has the same =<Folder>/<file>.toc= shape as the real one, so the code that walks it does not care which it got.
+Fingerprinting needs the file bytes locally, and a folder's fingerprint folds in every file its =.toc= chain reaches - thousands across a real installation. One =ssh= call per file is not an option, so =fs_stage_addon_files= has the remote side =find= them and stream them through =tar= in one call, then unpacks them into the work directory. The staged tree has the same shape as the real one, so the code that walks it does not care which it got.
 
 ** Extraction copies before unzipping
 
@@ -100,6 +100,8 @@ reference ──► resolve_mod_id        GET /v1/mods/search?slug=…   (or a l
 ** adopt
 
 The AddOns directory is listed once into =ADDON_FOLDERS=, because the match-filtering step would otherwise make one membership test per module. Every folder no state entry claims is fingerprinted - every =*.toc= in it, staged locally first if the installation is remote - and the whole set is posted to =/v1/fingerprints/1= in one request. Each =exactMatches[]= entry yields a project id and a module list, which is intersected with what is on disk and written to the state file.
+
+Two candidate fingerprints are computed per folder, under the manifest-walk and extension rules, because which files contribute is only partly known and the two disagree often enough to matter; see [[file:fingerprinting.org][fingerprinting.org]]. Extra integers in the request body cost nothing, and =FINGERPRINT_OWNER= maps each value back to its folder so =--verbose= can say which folder the server recognised.
 
 Afterwards =adopt= re-checks which of the folders it set out to claim are still unowned and prints the count. A match only claims the folders its own file record lists, so an addon whose module set changed between releases can leave siblings behind; this makes that visible instead of silent.
 

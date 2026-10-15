@@ -372,6 +372,23 @@ run_wowam () {
 
 # State is scoped per machine: local/ for this one, hosts/<host>/ for a
 # remote one.  WOWAM_TEST_SCOPE lets the ssh group look in the right place.
+# Loads the mock server as a Python module and runs a snippet against it, so
+# the suite can compare wowam's C implementation with the mock's independent
+# Python one.  Extra arguments arrive as sys.argv[1], sys.argv[2], ... since
+# python3 -c puts '-c' in sys.argv[0].
+mock_python () {
+	local snippet="${1}"
+	shift
+
+	python3 -c "
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('mock', '${REPO_ROOT}/tests/mock-curseforge.py')
+mock = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mock)
+${snippet}
+" "${@}"
+}
+
 state_file () {
 	printf '%s\n' "${XDG_STATE_HOME}/wowam/${WOWAM_TEST_SCOPE:-local}/${1}.yaml"
 }
@@ -553,17 +570,22 @@ test_fingerprint_helper () {
 	local expected
 
 	printed="$(wowam-murmur2 --quiet "${RETAIL_ADDONS}/Details/Details.toc")"
-	expected="$(python3 -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-import importlib.util
-spec = importlib.util.spec_from_file_location("mock", sys.argv[2])
-mock = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mock)
-print(mock.fingerprint(open(sys.argv[3], "rb").read()))
-' "${REPO_ROOT}/tests" "${REPO_ROOT}/tests/mock-curseforge.py" "${RETAIL_ADDONS}/Details/Details.toc")"
+	expected="$(mock_python 'print(mock.fingerprint(open(sys.argv[1], "rb").read()))' \
+		"${RETAIL_ADDONS}/Details/Details.toc")"
+	check 'C and Python per-file fingerprints agree' test "${printed}" = "${expected}"
 
-	check 'C and Python fingerprints agree' test "${printed}" = "${expected}"
+	# The folder fingerprint is the value the server actually matches, so the
+	# two implementations have to agree on that too - under both of wowam's
+	# candidate file-set rules, which coincide for a generated addon.
+	expected="$(mock_python 'print(mock.module_fingerprint("Details"))')"
+
+	printed="$(wowam-murmur2 --quiet --addon "${RETAIL_ADDONS}/Details")"
+	check 'C and Python folder fingerprints agree (--addon)' \
+		test "${printed}" = "${expected}"
+
+	printed="$(wowam-murmur2 --quiet --folder "${RETAIL_ADDONS}/Details")"
+	check 'C and Python folder fingerprints agree (--folder)' \
+		test "${printed}" = "${expected}"
 }
 
 test_remove () {

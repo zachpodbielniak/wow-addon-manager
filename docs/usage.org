@@ -138,7 +138,9 @@ Fingerprints every addon folder =wowam= does not already manage and asks CurseFo
 
 Folders CurseForge does not recognise - Blizzard's own addons, anything hand-written, anything from another source - simply do not match and are left alone. =adopt= reports how many folders it could not claim, so an addon it only partly recognised is visible rather than silent.
 
-Over SSH the =.toc= files are fetched in a single =tar= stream rather than one connection per file, because a real installation has a few hundred of them.
+It is not exhaustive. On a real 140-folder installation it recognised 36 projects covering 49 folders; the rest were either unmatchable or not recognised. Which files contribute to a folder's fingerprint is only partly known, so =adopt= computes two candidate fingerprints per folder and lets the server match whichever it knows. Run it with =--dry-run= first to see what it would claim.
+
+Over SSH the =.toc=, =.lua= and =.xml= files are fetched in a single =tar= stream rather than one connection per file, because a real installation has thousands of them.
 
 #+begin_src sh
 wowam --flavor retail --dry-run adopt
@@ -149,11 +151,16 @@ See [[file:fingerprinting.org][fingerprinting.org]] for what to do if it matches
 
 ** fingerprint
 
-Prints the CurseForge fingerprint of each named file. A debugging aid; it is the =wowam-murmur2= helper with a nicer name.
+Prints the CurseForge fingerprint of each named file. A debugging aid; it is the =wowam-murmur2= helper with a nicer name. The helper itself does more - whole addon folders under either candidate rule, alternative extension sets, alternative seeds - and is what to reach for when investigating why an addon is not recognised:
 
 #+begin_src sh
 wowam fingerprint '_retail_/Interface/AddOns/DBM-Core/DBM-Core.toc'
+
+wowam-murmur2 --addon  '_retail_/Interface/AddOns/DBM-Core'
+wowam-murmur2 --folder -e toc,lua,xml '_retail_/Interface/AddOns/DBM-Core'
 #+end_src
+
+See [[file:fingerprinting.org][fingerprinting.org]].
 
 * Options
 
@@ -238,5 +245,7 @@ The =_classic_= directory is reused by each Classic progression expansion, so th
 Some projects do not permit API downloads of their files. =install= fails with a message pointing at curseforge.com rather than installing something wrong.
 
 =adopt= records the folders named by the file record CurseForge matched. If an addon renamed or dropped a module between releases, the folders from the other release stay unclaimed, and a later =remove= will not delete them. The count =adopt= prints at the end is how you notice; reinstalling the addon with =install= resets its folder list from the archive, which is authoritative.
+
+=adopt= also does not recognise everything. See [[file:fingerprinting.org][fingerprinting.org]] for the measured yield and why.
 
 Over SSH, deletions are only recoverable if =trash= is installed on the remote machine. =wowam= uses it when it is there and =rm -rf= when it is not.

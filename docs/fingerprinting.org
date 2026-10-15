@@ -1,7 +1,7 @@
 #+title: Addon fingerprinting
-#+description: How wowam recognises an addon folder it did not install, and which parts of that are reconstructed
+#+description: How wowam recognises an addon folder it did not install, how the algorithm was recovered, and what is still unknown
 #+authors: Zach Podbielniak
-#+categories: wow, addons, curseforge, hashing
+#+categories: wow, addons, curseforge, hashing, reverse-engineering
 #+created: 2026-10-15T00:00:00-04:00
 #+updated: 2026-10-15T00:00:00-04:00
 #+version: 0.1.0
@@ -14,84 +14,123 @@ CurseForge solves this by hashing. Each file record in the API carries a =module
 
 * The algorithm
 
+Two layers: a per-file hash, and a fold that turns a folder's file hashes into the single value CurseForge publishes for it.
+
+** Per file
+
 MurmurHash2, 32-bit, by Austin Appleby, with two deviations:
 
-1. The input is normalised first: every tab (=0x09=), line feed (=0x0a=), carriage return (=0x0d=) and space (=0x20=) is removed. This makes the fingerprint survive line-ending conversion and reindentation, which matters because the files being hashed are text.
+1. The input is normalised first: every tab (=0x09=), line feed (=0x0a=), carriage return (=0x0d=) and space (=0x20=) is removed. This makes the hash survive line-ending conversion and reindentation, which matters because the files being hashed are text.
 2. The seed is =1=, not =0=. Because MurmurHash2 folds the input length into its initial state, the length used is the length *after* normalisation.
 
-=src/murmur2.c= implements this; =wowam-murmur2= exposes it.
+** Per folder
 
-** What is observed and what is not
+Take the per-file hashes of the files that contribute, sort them *ascending as unsigned 32-bit values*, write each one in decimal, concatenate them with no separator, and hash that byte string with seed 1.
 
-*Observed* in =Curse.Agent.Host=: the strings =MurmurHash2=, =ComputeHash=, =Curse.Radium.Mods.Fingerprinting=, =FingerprintModule=, =FingerprintOverrideFile=, and the endpoint templates =v1/fingerprints/{0}= and =v1/fingerprints/fuzzy/{0}=. So the agent hashes local files with MurmurHash2 and posts the results. That much is certain.
-
-*Not observed*: the whitespace set, the seed, and which file inside an addon folder gets hashed. The agent is a stripped NativeAOT binary; the constants are in machine code, not in the string table. The specification above is the long-standing community reconstruction, and it is internally consistent, but this project has not confirmed it against the live API.
-
-Consequence: if =adopt= reports =CurseForge matched 0 file(s)= on a directory full of addons the CurseForge client installed, the algorithm is wrong, not your installation. See [[*Validating against the live API]].
-
-** Getting the bytes
-
-Hashing needs the file contents, which is a problem when the installation is on another machine. =fs_stage_tocs= has the remote side =find= every =.toc= under =Interface/AddOns= and stream them through =tar= in one call, then unpacks them into the work directory with the same =<Folder>/<file>.toc= layout. A real installation has a few hundred of them, so the alternative - one SSH round trip per file - is not an alternative.
-
-** Which file is hashed
-
-=wowam= does not guess. For each unmanaged folder it fingerprints *every* =*.toc= file in that folder and posts all of them. The server matches whichever one it recognises; the rest are simply unmatched. This costs a few extra integers in one request body and removes a whole class of wrong assumption.
-
-A folder's =<Folder>.toc= is the obvious candidate and is almost certainly the one that matches, but Classic-aware addons also ship =<Folder>-Mainline.toc=, =<Folder>-Classic.toc= and similar, and nothing in the client says which of those CurseForge hashed.
-
-* What adopt does with a match
-
-The fingerprint response's =exactMatches[]= gives a project id and the full file record, including that file's =modules[].name= list. =wowam= intersects that list with the folders actually present on disk and records the intersection, because a file record can name folders a given installation does not have.
-
-It then fetches =/v1/mods/{id}= for the project's name and slug, and writes a state entry keyed by slug with =adopted: true=. No download happens: =adopt= claims what is already there rather than replacing it. The next =update= will bring it current.
-
-** The under-claim
-
-That intersection is also the limitation. The match is per file, and a fingerprint that is identical across two releases can match the older one - whose module list is not the one on disk. The folders only the newer release has then stay unclaimed, and a later =remove= will not delete them.
-
-=adopt= therefore re-checks, at the end, which of the folders it set out to claim are still unowned, and prints the count. Folders in that count are either legitimately unmatched - Blizzard's own addons, anything hand-installed - or an addon it only partly recognised. Reinstalling an addon with =install= resets its folder list from the archive, which is authoritative, and is the fix when the count looks wrong.
-
-* Validating against the live API
-
-With a real API key and a real installation, the check is:
-
-#+begin_src sh
-# Pick an addon you know came from CurseForge.
-cd '/games/World of Warcraft/_retail_/Interface/AddOns'
-wowam-murmur2 DBM-Core/*.toc
-
-# Ask the API what the project says its fingerprints are.
-wowam --flavor retail info deadly-boss-mods      # note the file id
-curl -s -H "x-api-key: ${WOWAM_API_KEY}" \
-	'https://api.curseforge.com/v1/mods/3358/files/<fileId>' |
-	yq -p json -o yaml '.data.modules'
+#+begin_src text
+folder_fingerprint = murmur2( "".join(decimal(sorted(file_hashes))), seed=1 )
 #+end_src
 
-If a locally computed fingerprint appears in that =modules= array, the reconstruction is correct. If none do, work the variables in this order: the hashed file (try every file in the folder, not just =.toc=), then the seed (=--seed 0=), then the normalisation (=--raw=).
+Sorting is why the result does not depend on directory iteration order. Unsigned is load-bearing: half of all hashes exceed 2^31, and sorting them as signed integers puts those first and produces a different answer.
 
-=wowam-murmur2= takes =--seed= and =--raw= precisely so this can be done without recompiling:
+=wowam_murmur2_combine()= in =src/murmur2.c= is this fold, and =tests/test-murmur2.c= pins it to eight fingerprints published by CurseForge.
+
+** Which files contribute
+
+This is the part that is only partly known. =wowam= implements the two best candidates and offers both.
+
+- =--addon= (=wowam_murmur2_fingerprint_addon()=) :: the manifest walk. Every =.toc= in the folder, every path those =.toc= files list, and - following =Script= and =Include= elements - everything reachable from the =.xml= files among them. Load conditions in square brackets are stripped, entries that do not exist are skipped, and a reference that climbs out of the addon folder is ignored.
+- =--folder= (=wowam_murmur2_fingerprint_folder()=) :: the extension filter. Every file under the folder, recursively, whose extension is in a list that defaults to =toc,lua=.
+
+=adopt= computes both for every unmanaged folder and posts both, because they disagree often enough to matter and an extra integer in a request body costs nothing.
+
+* How it was recovered
+
+Worth recording, because the next person to hit a gap will need the same method.
+
+** What the binary gave up
+
+The agent, =Curse.Agent.Host=, is a stripped .NET NativeAOT binary. Its string table yields =MurmurHash2=, =ComputeHash=, =Curse.Radium.Mods.Fingerprinting=, =FingerprintModule=, =FingerprintOverrideFile=, and the endpoint templates =v1/fingerprints/{0}= and =v1/fingerprints/fuzzy/{0}=. So: the agent hashes local files with MurmurHash2 and posts the results. Every constant - the seed, the whitespace set, the fold, the file set - is in machine code, not in strings.
+
+** Ground truth
+
+A file record's =modules[].fingerprint= is the answer key, and the file's =downloadUrl= is the input. Download the published archive, extract it, and you have a folder whose correct fingerprint you already know. That removes every question about whether an installed copy still matches what was published.
+
+Picking *small* addons is what made the search tractable. With four files, the space of (subset, permutation, separator, seed) is a few thousand combinations - exhaustively searchable, and a 32-bit collision across two independent addons is not a concern.
+
+That search produced the fold on the first two addons: the decimal-join with seed 1. Six three-file addons then pinned the ordering. Those six initially looked inconsistent - four were ascending by filename, two descending - until the orders were compared against the *hash values* rather than the names, at which point all eight addons agreed: sorted ascending by fingerprint.
+
+** Measuring the file set
+
+The fold was solved; the contributing file set was not, and small addons could not settle it because in a two-file addon every candidate rule selects the same two files.
+
+The =/v1/fingerprints/{gameId}= endpoint turns out to be a usable oracle: its =exactFingerprints= field reports *which* of the posted values it recognised. So a rule can be scored. Against a real installation of 140 addon folders, each candidate rule was used to compute 140 fingerprints, posted in one request, and scored by how many came back.
+
+| Rule | Folders matched | Projects |
+|------+-----------------+----------|
+| union of all =.toc= manifest chains | 43 | 35 |
+| single =.toc= manifest chain | 40 | 32 |
+| extensions =toc,lua,xml=, excluding nested addon folders | 37 | 28 |
+| extensions =toc,lua,xml= | 36 | 27 |
+| extensions =toc,lua,xml=, excluding =Libs/= | 35 | 26 |
+| extensions =toc,lua,xml,tga,blp= | 31 | 22 |
+| extensions =toc,lua= | 25 | 17 |
+| extensions =toc,lua= non-recursive | 5 | 5 |
+| every file | 1 | 1 |
+| extensions =toc,lua,xml,txt,md= | 1 | 1 |
+
+Posting the top two rules together reaches 48 folders, and a third adds one more. That is why =adopt= posts two.
+
+The numbers also settle some smaller questions: recursion into subdirectories is required, and adding media or documentation extensions actively hurts.
+
+* What is still unknown
+
+The manifest walk is the best rule found and it is principled, but it is not the whole truth. =BugSack= v12.1.7 - 25 files, with an =embeds.xml= pulling in eight embedded libraries - does not match under any rule tried: not the manifest chain, not any of the 64 subsets of the extensions it contains, under 18 orderings, 5 separators and both seeds.
+
+Two explanations fit. CurseForge's packager rewrites files at publish time - it substitutes version keywords in the =.toc= and processes =@no-lib-strip@= blocks, which =BugSack= uses - so the fingerprint may be computed before or after a transformation that the downloaded artifact does not show. Or the file set depends on something not yet guessed.
+
+Either way the practical ceiling is visible in the measurement: of 140 real folders, 49 were claimed and 91 were not. Many of the 91 are legitimately unmatchable - Blizzard's own addons, anything hand-installed, anything whose local copy has drifted from every published file - but some are addons that =adopt= simply failed to recognise.
+
+=adopt= therefore reports the count it could not claim rather than implying it got everything, and =install= remains authoritative: it records the folder list from the archive it extracted.
+
+* How to extend the search
+
+=wowam-murmur2= exists partly to make this repeatable without recompiling:
 
 #+begin_src sh
-wowam-murmur2 --quiet DBM-Core/DBM-Core.toc              # as shipped: seed 1, normalised
-wowam-murmur2 --quiet --seed 0 DBM-Core/DBM-Core.toc     # seed 0, normalised
-wowam-murmur2 --quiet --raw DBM-Core/DBM-Core.toc        # seed 1, verbatim bytes
-wowam-murmur2 --quiet --raw --seed 0 DBM-Core/DBM-Core.toc
+# The two implemented rules, for one folder
+wowam-murmur2 --addon  '_retail_/Interface/AddOns/DBM-Core'
+wowam-murmur2 --folder '_retail_/Interface/AddOns/DBM-Core'
+
+# A different contributing file set
+wowam-murmur2 --folder -e toc,lua,xml,tga DBM-Core
+wowam-murmur2 --folder --no-recurse DBM-Core
+
+# One file, and the raw hash underneath
+wowam-murmur2 DBM-Core/DBM-Core.toc
+wowam-murmur2 --raw --seed 0 DBM-Core/DBM-Core.toc
 #+end_src
 
-If the fuzzy endpoint turns out to be what the client actually uses for drifted folders, =/v1/fingerprints/fuzzy/{gameId}= is the next thing to try.
+To score a new rule, compute a fingerprint per folder, post them all in one request, and count =exactFingerprints=:
 
-* How the implementation is checked
+#+begin_src sh
+printf '{"fingerprints":[%s]}' "$(paste -sd, fingerprints.txt)" > body.json
+curl -sS -X POST -H "x-api-key: ${WOWAM_API_KEY}" \
+	-H 'Content-Type: application/json' --data-binary @body.json \
+	'https://api.curseforge.com/v1/fingerprints/1' |
+	yq -p json -o yaml '.data.exactFingerprints | length'
+#+end_src
 
-Two things are verified, and one is not.
+=/v1/fingerprints/fuzzy/{gameId}= is observed in the agent and not yet tried; it exists to match folders whose contents have drifted, which is exactly the 91.
 
-*Verified: the hash is MurmurHash2.* =tests/test-murmur2.c= pins ten vectors. One of them is derivable by hand - MurmurHash2 of an empty buffer with seed 0 is identically zero, because the initial state is =0 ^ 0= and every finalisation step preserves zero. The rest were produced by transcribing the reference algorithm a second time, independently, in Python, and comparing. Two independent transcriptions agreeing catches transcription errors; it does not prove the algorithm is the one CurseForge uses.
+* What the tests actually check
 
-*Verified: the C and the Python agree on real files.* The integration suite's mock server has its own MurmurHash2 and its own normalisation, in =tests/mock-curseforge.py=. It generates addon archives, derives each module's fingerprint from the =.toc= bytes it wrote, and serves those as the file record. When =wowam adopt= matches, the C helper and the Python reference have agreed on actual file contents through the actual code path - not on a hardcoded constant.
+Three different kinds of confidence, worth keeping distinct.
 
-*Not verified: that this is what CurseForge does.* Nothing in the test suite talks to CurseForge. That check needs a key and an installation, and it is the procedure above.
+*Published values.* =tests/test-murmur2.c= pins the fold to eight fingerprints taken from CurseForge file records - =BrinyBest=, =!BugGrabber= and the six =MaxDps= class modules. These are the only vectors in the suite that come from the service, and they are what would catch a wrong fold.
 
-* Implementation notes
+*Two implementations agreeing.* The integration suite's mock server has its own MurmurHash2, its own normalisation and its own fold, in =tests/mock-curseforge.py=, transcribed independently of the C. It derives each module's fingerprint from the bytes it generated, and =wowam adopt= computes the same value locally; a match means both implementations agree on real file contents through the real code path.
 
-The hash reads its input as little-endian 32-bit words assembled byte by byte, so it produces the same value on x86_64 and on aarch64 and does not care about pointer alignment. That matters here: these machines are a mix.
+*Internal consistency.* The remaining cases - the derivable empty-input vector, the whitespace set, invariance across line endings, the manifest walk's handling of load conditions and =..= references, order independence of the fold, and that sorting is unsigned - check the implementation against itself.
 
-Normalisation is done in place with a single forward pass, with the write index trailing the read index, so no copy is needed. The whole file is buffered because MurmurHash2 needs the length before the first mixing round. Addon =.toc= files are a few kilobytes; this is not worth streaming.
+Nothing in the suite talks to CurseForge. The rule's real-world yield is the measurement above, and re-running it needs a key and an installation.

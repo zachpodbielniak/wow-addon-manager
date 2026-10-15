@@ -131,6 +131,10 @@ REMOTE_TRASH=''
 declare -A ADDON_FOLDERS=()
 declare -a ADDON_FOLDER_NAMES=()
 
+# Maps a candidate fingerprint back to the folder it was computed from, so
+# that --verbose can say which folder the server recognised.
+declare -A FINGERPRINT_OWNER=()
+
 CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/wowam"
 STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/wowam"
 CONFIG_FILE="${CONFIG_DIR}/config.yaml"
@@ -524,13 +528,13 @@ fs_extract () {
 	fs_exec rm -f -- "${remote_archive}"
 }
 
-# Makes every .toc file under an AddOns directory readable locally and prints
-# the directory to read them from.  Locally that is the AddOns directory
-# itself; remotely the files are fetched in one tar stream rather than one ssh
-# round trip per file, because a real installation has a few hundred of them.
-fs_stage_tocs () {
+# Makes every file that contributes to a folder fingerprint readable locally
+# and prints the directory to read them from.  Locally that is the AddOns
+# directory itself; remotely they are fetched in one tar stream rather than
+# one ssh round trip per file, because a real installation has thousands.
+fs_stage_addon_files () {
 	local addons_dir="${1}"
-	local staging="${WORK_DIR}/tocs"
+	local staging="${WORK_DIR}/addon-files"
 
 	if [[ -z ${HOST} ]]
 	then
@@ -540,12 +544,12 @@ fs_stage_tocs () {
 
 	mkdir -p -- "${staging}"
 
-	debug "fetching .toc files from ${HOST}"
+	debug "fetching .toc, .lua and .xml files from ${HOST}"
 
 	# shellcheck disable=SC2016  # expanded by the remote shell, not this one
 	if ! fs_exec sh -c '
 		cd "$1" 2>/dev/null || exit 0
-		find . -mindepth 2 -maxdepth 2 -name "*.toc" -print0 |
+		find . -type f \( -iname "*.toc" -o -iname "*.lua" -o -iname "*.xml" \) -print0 |
 			tar -czf - --null --no-recursion -T -
 	' "${PROGRAM_NAME}" "${addons_dir}" | tar -xzf - -C "${staging}"
 	then
@@ -1898,15 +1902,17 @@ cmd_adopt () {
 
 	local folder
 	local owner
-	local toc_root
-	local toc
+	local staging
+	local mode
 	local fingerprint
 	local fingerprints=()
 	local unmanaged=()
 
+	FINGERPRINT_OWNER=()
+
 	# Hashing needs the file bytes locally, so a remote installation hands
 	# them over in one tar stream rather than one ssh call per file.
-	toc_root="$(fs_stage_tocs "${ADDONS_DIR}")"
+	staging="$(fs_stage_addon_files "${ADDONS_DIR}")"
 
 	for folder in "${ADDON_FOLDER_NAMES[@]}"
 	do
@@ -1922,17 +1928,32 @@ cmd_adopt () {
 
 		unmanaged+=("${folder}")
 
-		# Which file inside the folder CurseForge hashes is not stated
-		# anywhere in the client, so fingerprint every .toc in the folder and
-		# let the server match whichever one it knows.
-		for toc in "${toc_root}/${folder}/"*.toc
-		do
-			fingerprint="$(wowam-murmur2 --quiet -- "${toc}" 2>/dev/null)" || continue
+		if [[ ! -d "${staging}/${folder}" ]]
+		then
+			debug "${folder} has no fingerprintable files"
+			continue
+		fi
 
-			if [[ -n ${fingerprint} ]]
+		# CurseForge's modules are folders, so there is one fingerprint per
+		# folder.  Which files contribute is only partly known, so both
+		# candidate rules are offered and the server matches what it can -
+		# see docs/fingerprinting.org.  Extra values cost nothing.
+		for mode in '--addon' '--folder'
+		do
+			fingerprint="$(wowam-murmur2 --quiet "${mode}" -- "${staging}/${folder}" 2>/dev/null)" || continue
+
+			# A folder with no contributing files hashes to 0, which is not
+			# a fingerprint the server knows anything about.
+			if [[ -z ${fingerprint} || ${fingerprint} == '0' ]]
 			then
+				continue
+			fi
+
+			if [[ -z ${FINGERPRINT_OWNER[${fingerprint}]:-} ]]
+			then
+				FINGERPRINT_OWNER["${fingerprint}"]="${folder}"
 				fingerprints+=("${fingerprint}")
-				debug "${folder}: ${toc##*/} -> ${fingerprint}"
+				debug "${folder} (${mode#--}) -> ${fingerprint}"
 			fi
 		done
 	done
@@ -1947,7 +1968,7 @@ cmd_adopt () {
 
 	if [[ ${#fingerprints[@]} -eq 0 ]]
 	then
-		die 'no .toc files found to fingerprint'
+		die 'no fingerprintable addon folders found'
 	fi
 
 	local body
@@ -1962,6 +1983,19 @@ cmd_adopt () {
 
 	match_count="$(api_query '.data.exactMatches // [] | length')"
 	say "CurseForge matched ${match_count} file(s)"
+
+	if [[ ${OPT_VERBOSE} -eq 1 ]]
+	then
+		local recognised
+
+		while IFS= read -r recognised
+		do
+			if [[ -n ${recognised} ]]
+			then
+				debug "recognised ${FINGERPRINT_OWNER[${recognised}]:-?} (${recognised})"
+			fi
+		done < <(api_query '.data.exactFingerprints[]? // ""')
+	fi
 
 	if [[ ${match_count} == '0' ]]
 	then

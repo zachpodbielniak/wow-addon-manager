@@ -94,6 +94,7 @@ wowam --flavor retail install deadly-boss-mods
 
 # Take over whatever the CurseForge client already installed
 wowam --flavor retail adopt
+wowam --flavor retail --dry-run adopt    # see what it would claim first
 
 # Keep it current
 wowam --flavor retail outdated
@@ -121,13 +122,13 @@ wowam --host mob-zach --flavor retail update
 
 * Status
 
-Working, and covered by 134 integration assertions against a mock API plus a GTest suite for the hash. The local and the SSH paths are both exercised; install, update, adopt and remove have additionally been run against a real 140-addon installation over SSH.
+Working, and covered by 136 integration assertions against a mock API plus 20 GTest cases. The local and the SSH paths are both exercised; search, install, update, adopt, outdated and remove have additionally been run against a real 140-addon installation over SSH, against the live CurseForge API.
 
 Three things are worth knowing before trusting it:
 
 - The =_classic_= directory is reused by each Classic progression expansion, so its =gameVersionTypeId= is a default, not a fact. Check =wowam flavors= and pass =--type-id= if it is wrong.
-- The fingerprint normalisation used by =adopt= is reconstructed, not documented. It is the one part that may need adjusting against the live API. See [[file:docs/fingerprinting.org][docs/fingerprinting.org]].
-- =adopt= claims the folders the matched file record lists; if an addon's module set changed between releases, siblings can be left unclaimed. It prints how many folders it could not claim, so this is visible rather than silent.
+- =adopt= recognised 36 projects covering 49 of 140 folders on that installation. The fingerprint hash and fold are solved and pinned to published values; which files contribute to a folder's fingerprint is only partly known, so =adopt= tries two rules and reports how many folders it could not claim. [[file:docs/fingerprinting.org][docs/fingerprinting.org]] has the measurement and the method.
+- =adopt= claims the folders the matched file record lists; if an addon's module set changed between releases, siblings can be left unclaimed. =install= resets the folder list from the archive, which is authoritative.
 
 * Licence
 

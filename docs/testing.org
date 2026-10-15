@@ -19,13 +19,19 @@ make lint                  # ShellCheck only
 
 * The unit suite
 
-=tests/test-murmur2.c=, ten GTest cases over =src/murmur2.c=: the derivable empty-input vector, known vectors covering the body loop and each tail length, the normalisation byte set in both directions, fingerprint invariance across line endings and indentation, the file helper against in-memory hashing, a missing-file error path, and a determinism sweep over every length from 0 to 1024.
+=tests/test-murmur2.c=, 20 GTest cases over =src/murmur2.c=, in three groups.
+
+The hash: the derivable empty-input vector, known vectors covering the body loop and each tail length, the normalisation byte set in both directions, fingerprint invariance across line endings and indentation, the file helper against in-memory hashing, a missing-file error path, and a determinism sweep over every length from 0 to 1024.
+
+The fold: eight fingerprints published by CurseForge, order independence, that sorting is unsigned, and the empty and single-file edges.
+
+The file-set rules: that the manifest walk follows the =.toc= and ignores an unreferenced file, strips load conditions, skips entries that do not exist, follows =Script= and =Include= elements and refuses references that climb out of the folder; that the extension rule selects by extension regardless of the =.toc=; and that a folder with no contributing files yields 0.
 
 Where the expected values came from, and what they do and do not prove, is in [[file:fingerprinting.org][fingerprinting.org]].
 
 * The integration suite
 
-=tests/test-wowam.sh= drives the real =bin/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 134 assertions across 26 groups, covering both the local and the SSH code paths.
+=tests/test-wowam.sh= drives the real =bin/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 136 assertions across 26 groups, covering both the local and the SSH code paths.
 
 ** How it isolates itself
 
@@ -49,7 +55,7 @@ Where the expected values came from, and what they do and do not prove, is in [[
 | update | =outdated= detection, the update itself, a renamed module folder disappearing, state advancing, and a warning for an unmanaged name |
 | flavor isolation | Classic Era install does not touch Retail, and each has its own state file |
 | adopt | Dry run identifies without writing, adopt claims, second adopt finds nothing new |
-| fingerprint | The C helper and the mock's independent Python implementation agree on a real file |
+| fingerprint | The C helper and the mock's independent Python implementation agree, on a single file and on a whole folder under both candidate rules |
 | remove | Folders gone, =trash= used, state entry dropped, other addons untouched, unknown addon fails |
 | hostile archive | A =../= archive is refused, and nothing escaped =Interface/AddOns= |
 | undistributable file | Clean failure with a useful message and no partial install |
@@ -116,7 +122,9 @@ What it does not cover is anything specific to a real connection: authentication
 
 ** The second hash implementation
 
-The mock has its own MurmurHash2 and its own whitespace normalisation, transcribed independently of =src/murmur2.c=. This is deliberate. It derives each module's fingerprint from the =.toc= bytes it generated, and =wowam adopt= computes the same fingerprint locally with the C helper; a match means the two implementations agree on real file contents through the real code path.
+The mock has its own MurmurHash2, its own whitespace normalisation and its own fold, transcribed independently of =src/murmur2.c=. This is deliberate. It derives each module's fingerprint from the bytes it generated, and =wowam adopt= computes the same value locally with the C helper; a match means the two implementations agree on real file contents through the real code path.
+
+Each generated addon folder holds a =.toc= that lists its =.lua=, so both candidate file-set rules select the same two files and both can be compared against the same expected value.
 
 It does not mean either one matches CurseForge. See [[file:fingerprinting.org][fingerprinting.org]].
 
@@ -125,8 +133,9 @@ It does not mean either one matches CurseForge. See [[file:fingerprinting.org][f
 The suite is hermetic, so some things can only be confirmed by hand. Against a real installation of 140 addons on another host, over SSH:
 
 - =detect= found the Proton prefix, and =flavors= resolved both =_retail_= (=wow=) and =_classic_beta_= (=wow_classic_beta=) from =.flavor.info=.
-- =adopt= staged 176 =.toc= files in one =tar= stream, fingerprinted them, and posted them to the live =api.curseforge.com=. With a deliberately invalid key that returns 401, which confirms everything up to the API call; the response itself needs a real key.
 - =install=, =outdated=, =update=, =adopt= and =remove= were run end to end against that host with the mock API standing in for CurseForge, using a synthetic addon. Extraction into a path containing spaces and parentheses, the renamed-module cleanup on update, and deletion all behaved correctly, and the host was left with exactly the 140 folders it started with.
+- Against the live =api.curseforge.com= with a real key: =search= returned results, =adopt= staged the installation's =.toc=, =.lua= and =.xml= files in one =tar= stream, computed 206 candidate fingerprints for 140 folders, and had CurseForge recognise 36 projects covering 49 folders. =list= and =outdated= on the resulting state then correctly reported ten addons with newer files.
+- The contributing-file-set rules were scored against that installation using the fingerprint endpoint as an oracle; the table is in [[file:fingerprinting.org][fingerprinting.org]].
 
 * Adding tests
 

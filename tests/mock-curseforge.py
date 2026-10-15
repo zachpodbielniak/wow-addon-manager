@@ -85,9 +85,29 @@ def murmur2(data, seed):
 
 
 def fingerprint(data):
-	"""CurseForge fingerprint: whitespace stripped, MurmurHash2 with seed 1."""
+	"""One file's CurseForge fingerprint: whitespace stripped, seed 1."""
 	stripped = bytes(byte for byte in data if byte not in (9, 10, 13, 32))
 	return murmur2(stripped, 1)
+
+
+def combine(fingerprints):
+	"""Fold per-file fingerprints into the value published for a folder.
+
+	Sorted ascending as unsigned values, decimal representations joined with
+	no separator, hashed with seed 1.  Derived by matching real published
+	fingerprints; see docs/fingerprinting.org.
+	"""
+	joined = ''.join(str(f) for f in sorted(fingerprints))
+	return murmur2(joined.encode('ascii'), 1)
+
+
+def module_fingerprint(module):
+	"""The folder fingerprint for a module this server generates.
+
+	Each generated folder holds a .toc that lists its .lua, so both of
+	wowam's candidate file-set rules select the same two files.
+	"""
+	return combine([fingerprint(toc_bytes(module)), fingerprint(lua_bytes(module))])
 
 
 def load_catalog():
@@ -119,6 +139,12 @@ def toc_bytes(module):
 	).encode('utf-8')
 
 
+def lua_bytes(module):
+	"""Contents of the .lua file generated for one addon folder."""
+	del module
+	return b'-- stub\r\n'
+
+
 def archive_for(file_spec):
 	"""The exact bytes this file record serves, so its hashes match."""
 	if file_spec.get('evil_paths'):
@@ -135,7 +161,7 @@ def build_archive(file_spec):
 		for module in file_spec['modules']:
 			for name, payload in (
 				('%s/%s.toc' % (module, module), toc_bytes(module)),
-				('%s/%s.lua' % (module, module), b'-- stub\r\n'),
+				('%s/%s.lua' % (module, module), lua_bytes(module)),
 			):
 				info = zipfile.ZipInfo(name, date_time=ZIP_TIMESTAMP)
 				archive.writestr(info, payload)
@@ -172,7 +198,7 @@ def file_record(mod, type_id, file_spec, base_url):
 			}
 		],
 		'modules': [
-			{'name': module, 'fingerprint': fingerprint(toc_bytes(module))}
+			{'name': module, 'fingerprint': module_fingerprint(module)}
 			for module in file_spec['modules']
 		],
 	}

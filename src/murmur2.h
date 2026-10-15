@@ -18,6 +18,11 @@ G_BEGIN_DECLS
 /* Seed CurseForge uses for addon file fingerprints. */
 #define WOWAM_FINGERPRINT_SEED (1U)
 
+/* File extensions that contribute to an addon folder's fingerprint, as
+ * determined by matching published fingerprints; see
+ * docs/fingerprinting.org.  NULL terminated, lower case, no leading dot. */
+#define WOWAM_FINGERPRINT_EXTENSIONS { "toc", "lua", NULL }
+
 gsize
 wowam_murmur2_normalize(
     guint8     *data,
@@ -38,6 +43,30 @@ wowam_murmur2_fingerprint_file(
     gboolean        normalize,
     guint32        *out_fingerprint,
     GError        **error
+);
+
+guint32
+wowam_murmur2_combine(
+    const guint32  *fingerprints,
+    gsize           count
+);
+
+gboolean
+wowam_murmur2_fingerprint_folder(
+    const gchar          *path,
+    const gchar * const  *extensions,
+    gboolean              recursive,
+    guint32              *out_fingerprint,
+    gsize                *out_file_count,
+    GError              **error
+);
+
+gboolean
+wowam_murmur2_fingerprint_addon(
+    const gchar  *path,
+    guint32      *out_fingerprint,
+    gsize        *out_file_count,
+    GError      **error
 );
 
 G_END_DECLS
