@@ -1,0 +1,103 @@
+#+title: wowam architecture
+#+description: How the Bash front end, the C helper and the state files fit together
+#+authors: Zach Podbielniak
+#+categories: wow, addons, curseforge, architecture
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.1.0
+
+* Shape
+
+#+begin_example
+bin/wowam                 Bash.  Everything: CLI, API, state, archives, disk.
+src/murmur2.{c,h}         C.     MurmurHash2 and CurseForge normalisation.
+src/wowam-murmur2.c       C.     CLI front end for the above.
+tests/test-murmur2.c      GTest for the hash.
+tests/mock-curseforge.py  Stand-in CurseForge API for the integration suite.
+tests/test-wowam.sh       Integration suite driving the real script.
+#+end_example
+
+* Why the split is here and not elsewhere
+
+The tool is almost entirely HTTP plumbing: build a query, read some JSON, pick a number, download a zip, unzip it, remember what you unzipped. =curl=, =yq= and =unzip= do all of that, so Bash is the right language and a compiled program would be ceremony.
+
+The one thing shell cannot do is hash a file with a non-standard MurmurHash2 variant. That is thirty lines of C. So it is thirty lines of C, in its own binary, and the script shells out to it - and only for =adopt=, which is the only command that needs it. Every other command works with the helper absent.
+
+Keeping the hash in its own binary also makes it testable on its own terms and usable on its own, which is what makes the validation procedure in [[file:fingerprinting.org][fingerprinting.org]] possible.
+
+* Data flow
+
+** install
+
+#+begin_example
+reference ──► resolve_mod_id        GET /v1/mods/search?slug=…   (or a literal id)
+          ──► GET /v1/mods/{id}     name, slug, latestFilesIndexes
+          ──► latest_file_id        highest fileId whose gameVersionTypeId is ours
+          ──► GET /v1/mods/{id}/files/{fid}
+                                    fileName, fileDate, hashes, downloadUrl
+          ──► resolve_download_url  …/download-url when downloadUrl is null
+          ──► curl                  download to the per-run work directory
+          ──► verify_download       SHA-1, else MD5, else warn
+          ──► validate_archive      refuse absolute or .. paths
+          ──► archive_top_level_dirs
+          ──► remove old folders    whatever the previous state entry claimed
+          ──► unzip -o              into <flavor>/Interface/AddOns
+          ──► state_put             project, file, and the folders just created
+#+end_example
+
+** update
+
+=collect_updates= asks =latest_file_id= for every managed addon and emits the ones whose file id moved; each of those then goes through the =install= path above. =outdated= is the same walk, stopping before the install.
+
+** adopt
+
+Every folder under =Interface/AddOns= that no state entry claims is fingerprinted - every =*.toc= in it - and the whole set is posted to =/v1/fingerprints/1= in one request. Each =exactMatches[]= entry yields a project id and a module list, which is intersected with what is on disk and written to the state file.
+
+* Design decisions
+
+** One state file per flavor
+
+Retail and Classic Era are different installations of different addons that happen to share a parent directory. Keying state by flavor directory rather than by addon means the two never interfere, =remove= on one cannot touch the other, and deleting a flavor's state is one =rm=.
+
+The file is YAML because it is the format to read by hand when something is wrong, and because =yq= is already a dependency.
+
+** The folder list comes from the archive
+
+CurseForge's =modules= array names an addon's folders, but the archive is what actually lands on disk. =install= records the archive's top-level directories, so uninstalling removes precisely what was installed, and an update whose module list changed cleans up after itself. =adopt= is the exception - it has no archive, so it uses =modules= intersected with what exists.
+
+** die() never runs in a subshell that matters
+
+=api_call= makes any non-2xx status fatal, because the next step after a bad read is usually deleting files. That only works if the exit propagates, so the functions that loop over API calls - =collect_updates= in particular - write to a file with a redirect rather than being consumed through a pipe or process substitution. A =die= inside a pipeline would kill only the subshell and silently shorten the list.
+
+** Deletion prefers trash
+
+=remove_addon_folder= uses =trash= when it is installed and =rm -rf= otherwise, and it refuses any folder name containing a path separator or =..= before doing either. Addons are cheap to redownload, but a wrong path under =Interface/= is not cheap to recover.
+
+** Archives are checked before extraction, not after
+
+=validate_archive= lists the archive and refuses anything absolute or containing =..= before =unzip= runs. =unzip= has its own protections, but the first line of defence should not be a third-party tool's defaults.
+
+** Dry run is real
+
+=--dry-run= does not create the state file, does not download, does not extract and does not delete. It is checked at each of those points rather than once at the top, which is less elegant and harder to get wrong.
+
+* Dependencies, and why each one
+
+| Dependency | Why |
+|------------+-----|
+| =curl= | HTTP, with retry and status reporting |
+| =yq= (mikefarah v4) | Reads the API's JSON and writes the state's YAML with one tool |
+| =unzip= | Addon archives |
+| GLib | =g_autoptr=, =GOptionContext=, =g_file_get_contents= in the helper |
+| =trash= | Optional; recoverable deletes |
+| =shellcheck=, =python3= | Tests only |
+
+=yq= is doing double duty: parsing JSON responses and maintaining YAML state. That is the whole reason there is no second data tool here.
+
+* Where to extend it
+
+- *Categories and filters* :: =/v1/categories= plus the =categoryIds= search parameter, already documented in [[file:curseforge-api.org][curseforge-api.org]].
+- *Pinning a file* :: the state entry already records =file_id=; an =ignore= or =pin= flag read by =collect_updates= is a few lines.
+- *Other sources* :: TukUI's API (=https://api.tukui.org/v1/addon/<slug>=) needs no key at all, and many addons publish GitHub releases. Both would slot in behind =latest_file_id= and =resolve_download_url=.
+- *Parallel update checks* :: =collect_updates= is one sequential request per addon. =parallel= would shorten it, at the cost of the ordered output the current code relies on.
+- *Fuzzy adopt* :: =/v1/fingerprints/fuzzy/{gameId}=, for folders whose contents have drifted from any published file.

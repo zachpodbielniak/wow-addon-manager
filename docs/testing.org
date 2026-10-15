@@ -1,0 +1,105 @@
+#+title: Testing wow-addon-manager
+#+description: The unit suite, the integration suite, and the mock CurseForge API
+#+authors: Zach Podbielniak
+#+categories: wow, addons, testing, gtest
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.1.0
+
+* Running
+
+#+begin_src sh
+make tests                 # everything: lint, GTest suite, integration suite
+make unit-tests            # lint and the GTest suite
+make integration-tests     # the integration suite
+make lint                  # ShellCheck only
+#+end_src
+
+=make clean tests= must be warning-free and all-green. Nothing here touches the network, the real CurseForge API, or =~/.config= and =~/.local/state=.
+
+* The unit suite
+
+=tests/test-murmur2.c=, ten GTest cases over =src/murmur2.c=: the derivable empty-input vector, known vectors covering the body loop and each tail length, the normalisation byte set in both directions, fingerprint invariance across line endings and indentation, the file helper against in-memory hashing, a missing-file error path, and a determinism sweep over every length from 0 to 1024.
+
+Where the expected values came from, and what they do and do not prove, is in [[file:fingerprinting.org][fingerprinting.org]].
+
+* The integration suite
+
+=tests/test-wowam.sh= drives the real =bin/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 85 assertions across 17 groups.
+
+** How it isolates itself
+
+- =XDG_CONFIG_HOME=, =XDG_STATE_HOME= and =XDG_CACHE_HOME= are redirected into the sandbox, so the suite cannot see or damage real configuration or state.
+- =WOWAM_API_BASE= points at the mock server, which binds =127.0.0.1= on an ephemeral port and reports it on stdout.
+- A =trash= shim is prepended to =PATH=. It logs what it was asked to delete and then deletes it, so the trash code path is covered without putting anything in the invoking user's trash can.
+- The sandbox is one =mktemp -d=, removed by an =EXIT= trap along with the mock server.
+
+** What it covers
+
+| Group | Covers |
+|-------+--------|
+| help, licence, version | Exit codes, examples in =--help=, AGPL in =--license=, unknown command |
+| flavors | Directory detection, both type ids, unrecognised directories, and the refusal to guess when two flavors are installed |
+| search | Hits, misses, and that a Classic-Era-only addon does not appear under Retail |
+| info | By slug, by id, and failure on an unknown slug |
+| dry run install | No folder, no state file, and that it says what it would do |
+| install | Folders, =.toc= contents, every state field, =list=, =outdated= |
+| update | =outdated= detection, the update itself, a renamed module folder disappearing, state advancing, and a warning for an unmanaged name |
+| flavor isolation | Classic Era install does not touch Retail, and each has its own state file |
+| adopt | Dry run identifies without writing, adopt claims, second adopt finds nothing new |
+| fingerprint | The C helper and the mock's independent Python implementation agree on a real file |
+| remove | Folders gone, =trash= used, state entry dropped, other addons untouched, unknown addon fails |
+| hostile archive | A =../= archive is refused, and nothing escaped =Interface/AddOns= |
+| undistributable file | Clean failure with a useful message and no partial install |
+| API key | Missing key names the console; a key the server rejects produces the 403 message |
+| wow path | A nonexistent path fails and says which |
+| config file | =api_key=, =wow_path= and =flavor= are read from =config.yaml= |
+
+* The mock server
+
+=tests/mock-curseforge.py=, standard library only, implements the =v1= endpoints =wowam= calls with the same response shapes as the real service.
+
+Addon archives are generated in memory from a JSON catalogue, so there are no binary fixtures in the repository. Archives use a fixed zip timestamp, which makes them byte-identical across runs and therefore makes the SHA-1 and MD5 the server advertises reproducible.
+
+The catalogue is re-read on every request, so a test can publish a new addon version by rewriting the file between two =wowam= invocations - which is exactly how the update test works.
+
+** Catalogue format
+
+#+begin_src json
+{
+  "mods": [
+    {
+      "id": 3358,
+      "slug": "deadly-boss-mods",
+      "name": "Deadly Boss Mods (DBM)",
+      "summary": "Boss warnings",
+      "files": {
+        "517": [
+          {"id": 100, "gameVersion": "11.0.7", "version": "1.0",
+           "modules": ["DBM-Core", "DBM-Raids"]}
+        ]
+      }
+    }
+  ]
+}
+#+end_src
+
+=files= is keyed by =gameVersionTypeId=. A file spec may also carry:
+
+- =no_download: true= :: the file record's =downloadUrl= is null, forcing the =/download-url= fallback
+- =never_downloadable: true= :: =/download-url= returns null too, as a project that opted out of API distribution does
+- =evil_paths: true= :: the served archive contains =../../escaped/pwned.toc=, and its advertised hashes match that archive, so the path check is what rejects it rather than the checksum
+
+The key =bad-key= is reserved: the server answers it with =403=, which is how the rejected-key path is tested.
+
+** The second hash implementation
+
+The mock has its own MurmurHash2 and its own whitespace normalisation, transcribed independently of =src/murmur2.c=. This is deliberate. It derives each module's fingerprint from the =.toc= bytes it generated, and =wowam adopt= computes the same fingerprint locally with the C helper; a match means the two implementations agree on real file contents through the real code path.
+
+It does not mean either one matches CurseForge. See [[file:fingerprinting.org][fingerprinting.org]].
+
+* Adding tests
+
+Add a =test_*= function and list it in the =suites= array in =main=. Use =check <description> <command...>=, which runs the command and records one assertion. =run_wowam= puts the combined output in =${LAST_OUTPUT}= and =${SANDBOX}/last-output.txt= and the status in =${LAST_STATUS}=; =file_contains=, =dir_exists= and =dir_missing= are there for the usual assertions.
+
+The suite must stay ShellCheck-clean at =--severity=style=, since =make lint= covers it as well as =bin/wowam=.

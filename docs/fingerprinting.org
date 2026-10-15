@@ -1,0 +1,87 @@
+#+title: Addon fingerprinting
+#+description: How wowam recognises an addon folder it did not install, and which parts of that are reconstructed
+#+authors: Zach Podbielniak
+#+categories: wow, addons, curseforge, hashing
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.1.0
+
+* The problem
+
+=install= knows what it created, because it extracted the archive. =adopt= does not: it is handed a directory full of folders with no provenance, some from the CurseForge client, some hand-installed, some shipped by Blizzard, and has to work out which CurseForge project each one belongs to.
+
+CurseForge solves this by hashing. Each file record in the API carries a =modules= array, one entry per addon folder, with a =name= and a =fingerprint=. Post a list of fingerprints to =/v1/fingerprints/{gameId}= and the response says which project and file each one belongs to.
+
+* The algorithm
+
+MurmurHash2, 32-bit, by Austin Appleby, with two deviations:
+
+1. The input is normalised first: every tab (=0x09=), line feed (=0x0a=), carriage return (=0x0d=) and space (=0x20=) is removed. This makes the fingerprint survive line-ending conversion and reindentation, which matters because the files being hashed are text.
+2. The seed is =1=, not =0=. Because MurmurHash2 folds the input length into its initial state, the length used is the length *after* normalisation.
+
+=src/murmur2.c= implements this; =wowam-murmur2= exposes it.
+
+** What is observed and what is not
+
+*Observed* in =Curse.Agent.Host=: the strings =MurmurHash2=, =ComputeHash=, =Curse.Radium.Mods.Fingerprinting=, =FingerprintModule=, =FingerprintOverrideFile=, and the endpoint templates =v1/fingerprints/{0}= and =v1/fingerprints/fuzzy/{0}=. So the agent hashes local files with MurmurHash2 and posts the results. That much is certain.
+
+*Not observed*: the whitespace set, the seed, and which file inside an addon folder gets hashed. The agent is a stripped NativeAOT binary; the constants are in machine code, not in the string table. The specification above is the long-standing community reconstruction, and it is internally consistent, but this project has not confirmed it against the live API.
+
+Consequence: if =adopt= reports =CurseForge matched 0 file(s)= on a directory full of addons the CurseForge client installed, the algorithm is wrong, not your installation. See [[*Validating against the live API]].
+
+** Which file is hashed
+
+=wowam= does not guess. For each unmanaged folder it fingerprints *every* =*.toc= file in that folder and posts all of them. The server matches whichever one it recognises; the rest are simply unmatched. This costs a few extra integers in one request body and removes a whole class of wrong assumption.
+
+A folder's =<Folder>.toc= is the obvious candidate and is almost certainly the one that matches, but Classic-aware addons also ship =<Folder>-Mainline.toc=, =<Folder>-Classic.toc= and similar, and nothing in the client says which of those CurseForge hashed.
+
+* What adopt does with a match
+
+The fingerprint response's =exactMatches[]= gives a project id and the full file record, including that file's =modules[].name= list. =wowam= intersects that list with the folders actually present on disk and records the intersection, because a file record can name folders a given installation does not have.
+
+It then fetches =/v1/mods/{id}= for the project's name and slug, and writes a state entry keyed by slug with =adopted: true=. No download happens: =adopt= claims what is already there rather than replacing it. The next =update= will bring it current.
+
+* Validating against the live API
+
+With a real API key and a real installation, the check is:
+
+#+begin_src sh
+# Pick an addon you know came from CurseForge.
+cd '/games/World of Warcraft/_retail_/Interface/AddOns'
+wowam-murmur2 DBM-Core/*.toc
+
+# Ask the API what the project says its fingerprints are.
+wowam --flavor retail info deadly-boss-mods      # note the file id
+curl -s -H "x-api-key: ${WOWAM_API_KEY}" \
+	'https://api.curseforge.com/v1/mods/3358/files/<fileId>' |
+	yq -p json -o yaml '.data.modules'
+#+end_src
+
+If a locally computed fingerprint appears in that =modules= array, the reconstruction is correct. If none do, work the variables in this order: the hashed file (try every file in the folder, not just =.toc=), then the seed (=--seed 0=), then the normalisation (=--raw=).
+
+=wowam-murmur2= takes =--seed= and =--raw= precisely so this can be done without recompiling:
+
+#+begin_src sh
+wowam-murmur2 --quiet DBM-Core/DBM-Core.toc              # as shipped: seed 1, normalised
+wowam-murmur2 --quiet --seed 0 DBM-Core/DBM-Core.toc     # seed 0, normalised
+wowam-murmur2 --quiet --raw DBM-Core/DBM-Core.toc        # seed 1, verbatim bytes
+wowam-murmur2 --quiet --raw --seed 0 DBM-Core/DBM-Core.toc
+#+end_src
+
+If the fuzzy endpoint turns out to be what the client actually uses for drifted folders, =/v1/fingerprints/fuzzy/{gameId}= is the next thing to try.
+
+* How the implementation is checked
+
+Two things are verified, and one is not.
+
+*Verified: the hash is MurmurHash2.* =tests/test-murmur2.c= pins ten vectors. One of them is derivable by hand - MurmurHash2 of an empty buffer with seed 0 is identically zero, because the initial state is =0 ^ 0= and every finalisation step preserves zero. The rest were produced by transcribing the reference algorithm a second time, independently, in Python, and comparing. Two independent transcriptions agreeing catches transcription errors; it does not prove the algorithm is the one CurseForge uses.
+
+*Verified: the C and the Python agree on real files.* The integration suite's mock server has its own MurmurHash2 and its own normalisation, in =tests/mock-curseforge.py=. It generates addon archives, derives each module's fingerprint from the =.toc= bytes it wrote, and serves those as the file record. When =wowam adopt= matches, the C helper and the Python reference have agreed on actual file contents through the actual code path - not on a hardcoded constant.
+
+*Not verified: that this is what CurseForge does.* Nothing in the test suite talks to CurseForge. That check needs a key and an installation, and it is the procedure above.
+
+* Implementation notes
+
+The hash reads its input as little-endian 32-bit words assembled byte by byte, so it produces the same value on x86_64 and on aarch64 and does not care about pointer alignment. That matters here: these machines are a mix.
+
+Normalisation is done in place with a single forward pass, with the write index trailing the read index, so no copy is needed. The whole file is buffered because MurmurHash2 needs the length before the first mixing round. Addon =.toc= files are a few kilobytes; this is not worth streaming.

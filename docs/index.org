@@ -1,0 +1,19 @@
+#+title: wow-addon-manager documentation
+#+description: Index of the wow-addon-manager documentation set
+#+authors: Zach Podbielniak
+#+categories: wow, addons, curseforge, documentation
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.1.0
+
+* Documents
+
+- [[file:usage.org][usage.org]] :: Every command, option, configuration key and environment variable, with worked examples.
+- [[file:curseforge-api.org][curseforge-api.org]] :: The CurseForge Core API as =wowam= uses it: endpoints, parameters, game and flavor identifiers, and the evidence behind each one.
+- [[file:fingerprinting.org][fingerprinting.org]] :: How an addon folder already on disk is matched to a CurseForge project, the MurmurHash2 variant involved, and which parts of it are reconstructed rather than documented.
+- [[file:architecture.org][architecture.org]] :: How the Bash front end, the C helper and the state files fit together, and why the split is where it is.
+- [[file:testing.org][testing.org]] :: The GTest suite, the integration suite, and the mock CurseForge server that makes the integration suite possible.
+
+* Reading order
+
+Start with [[file:usage.org][usage.org]] to drive the tool. Read [[file:curseforge-api.org][curseforge-api.org]] before changing anything that talks to CurseForge, because it records which facts are observed and which are inferred. Read [[file:fingerprinting.org][fingerprinting.org]] before touching =adopt=.

@@ -1,0 +1,125 @@
+#+title: The CurseForge Core API as wowam uses it
+#+description: Endpoints, parameters and identifiers, with the evidence behind each one
+#+authors: Zach Podbielniak
+#+categories: wow, addons, curseforge, api, reverse-engineering
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.1.0
+
+* Provenance
+
+Everything in this document came from one of three places, and each claim below says which:
+
+- *observed* :: read out of =curseforge-latest-linux.AppImage= version 1.322.0-40357, specifically =resources/app.asar= (=dist/background/background.js=, =dist/desktop/desktop.js=) and the native agent =resources/app.asar.unpacked/plugins/curse/linux/Curse.Agent.Host=.
+- *verified* :: confirmed by request against the live API.
+- *inferred* :: reconstructed, consistent with the above but not directly witnessed. Treat as the first thing to doubt.
+
+* Host and authentication
+
+The base URL is =https://api.curseforge.com= (observed, in the client's configuration as =webAddons.cfCoreHost=).
+
+Authentication is a single header, =x-api-key= (observed, in the client's =createCfCoreRequestHeaders=). There is no anonymous access: every real path answers =403 Forbidden: API Key missing or invalid= without it (verified). =https://www.curseforge.com/api/v1/...=, the website's own internal API, is behind Cloudflare and is not a usable alternative (verified).
+
+Keys are free and self-serve from https://console.curseforge.com; the reference documentation is at https://docs.curseforge.com/rest-api/ (verified reachable).
+
+** The client's own key
+
+The client's configuration JSON contains =webAddons.cfCoreApiKey=, which base64-decodes to a YouTube link - a decoy (observed). The real key is a bcrypt-format string assigned to a module-local constant in =background.js= and handed to the communication layer at agent-connect time via =setCfCoreApiKey= (observed).
+
+Do not use it. It is Overwolf's credential, its rate limit is shared across every installation of the client, and it can be revoked without notice. =wowam= requires your own.
+
+* Identifiers
+
+| Identifier | Value | Evidence |
+|------------+-------+----------|
+| World of Warcraft =gameId= | =1= | observed, in the client's game manifest: =entity:{id:1,name:"World of Warcraft",slug:"wow"}= |
+| Addons =classId= | =1= | observed, same manifest: =categoryClassCapabilities:[{id:1}]=, =modType: Addon= |
+
+** gameVersionTypeId per flavor
+
+Observed verbatim as an object literal in both =background.js= and =desktop.js=:
+
+| Flavor | =gameVersionTypeId= |
+|--------+---------------------|
+| =wow_retail= | 517 |
+| =wow_classic_era= | 67408 |
+| =wow_classic_wotlk= | 73713 |
+| =wow_classic_cataclysm= | 77522 |
+| =wow_classic_mop= | 79434 |
+| =wow_classic_titan_reforged= | 81212 |
+| =wow_bcc_anniversary= | 73246 |
+| =wow_forever= | 88568 |
+
+** Flavor directories
+
+Observed as string constants in the native agent (=kWoWProcessesToFlavorsMappings= and neighbours): =_retail_=, =_classic_=, =_classic_era_=, =_classic_ptr_=, =_classic_era_ptr_=, =_classic_beta_=, =_classic_alpha_=, =_classic_titan_=. The agent also names a flavor marker file, =kWoWFlavorInfoFile=, which is =.flavor.info= in each flavor directory.
+
+=_ptr_= and =_xptr_= are *inferred*: real retail installations have them, but the agent's string table does not list them. =wowam= maps both to Retail.
+
+The mapping from =_classic_= to a =gameVersionTypeId= is *inferred* and inherently unstable: Blizzard reuses that one directory for whichever Classic progression expansion is current, so it has meant Wrath, then Cataclysm, then Mists in turn. =wowam= defaults it to =wow_classic_mop= on the grounds that =_classic_titan_= has its own directory, and exposes =--type-id= to correct it.
+
+Addons live at =<flavor>/Interface/AddOns/<Folder>/=, with a table of contents file =<Folder>/<Folder>.toc= (inferred from the agent's lone =Interface= string plus how World of Warcraft has always worked; the agent builds the path from parts, so it is not visible as one string).
+
+* Endpoints
+
+** Used by wowam
+
+All observed in the client unless noted, and all verified to exist (they answer =403= without a key and =404= for a path that does not exist).
+
+| Method | Path | Purpose |
+|--------+------+---------|
+| GET | =/v1/mods/search= | Search; also resolves a slug to a project id |
+| GET | =/v1/mods/{modId}= | One project, including =latestFilesIndexes= |
+| GET | =/v1/mods/{modId}/files= | Paged file list, filterable by =gameVersionTypeId= |
+| GET | =/v1/mods/{modId}/files/{fileId}= | One file record |
+| GET | =/v1/mods/{modId}/files/{fileId}/download-url= | Download URL when the file record omits one |
+| POST | =/v1/fingerprints/{gameId}= | Identify installed files by fingerprint |
+
+=/v1/fingerprints/1= answers =405 Method Not Allowed= to a GET, which confirms it exists and is POST-only (verified).
+
+** Search parameters
+
+Observed in the client's =SearchUrlBuilder.buildParams=, which assembles exactly these keys:
+
+=gameId=, =classId=, =categoryIds=, =gameVersions=, =gameVersionTypeId=, =primaryAuthorId=, =searchFilter=, =sortField=, =sortOrder=, =index=, =pageSize=, =modLoaderTypes=, =clientCompatible=, =slug=.
+
+=categoryIds=, =gameVersions= and =modLoaderTypes= are JSON-encoded arrays rather than repeated parameters. =sortField= is a one-based enumeration index; =wowam= uses =2= for popularity with =sortOrder=desc=. =yq= in this project's vintage has no =floor=, which is why download counts are printed as the API returns them.
+
+** Endpoints the client uses that wowam does not
+
+- =/v1/categories=, =/v1/mods/{id}/description=, =/v1/mods/{id}/files/{fid}/changelog=, =POST /v1/mods/files= (observed). Useful, not needed yet.
+- =/v1/mods/{id}/files/{fid}/download-info?updateFrom={n}= (observed in the agent). This is the agent's download path and is not the documented =/download-url=; =wowam= uses the documented one.
+- =/v1/fingerprints/fuzzy/{gameId}= (observed in the agent). Matches folders whose contents have drifted. Worth adding if =adopt= proves too strict.
+
+** The v2 surface
+
+The client does its catalogue browsing against =v2=, not =v1= (observed): =/v2/mods/{id}=, =GET /v2/mods/search=, =POST /v2/mods/app-search=, =/v2/mods/get-mods-by-ids=, =/v2/mods/app-highlights=.
+
+=app-search= is the interesting one: it is a POST, it carries a =Bearer= token from the user's CurseForge session in addition to the API key, it spoofs a Windows Chrome user agent with an =OverwolfClient/0.267.1.1= suffix, and it accepts =excludeModIds= - the client's way of hiding already-installed addons server side.
+
+=wowam= deliberately stays on =v1=. =v2= is the client's private surface; =v1= is the documented one, and it answers every question =wowam= needs to ask.
+
+* File downloads
+
+A file record carries =downloadUrl=. When it is null, =/v1/mods/{modId}/files/{fileId}/download-url= supplies one; when that is null too, the project has opted out of third-party distribution and there is nothing to be done but install it by hand.
+
+URLs point at =https://mediafilez.forgecdn.net/files/{fileId / 1000}/{fileId % 1000}/{fileName}= (observed - the client builds exactly this shape by hand for modpack manifests). =wowam= never constructs it; it uses whatever URL the API returns.
+
+Integrity: a file record's =hashes= array carries =algo: 1= for SHA-1 and =algo: 2= for MD5 (inferred from the field shape; the client's =allowModDistribution= and hash handling are observed, the algorithm numbering is not). =wowam= prefers SHA-1, falls back to MD5, and warns when neither is present rather than silently trusting the download.
+
+* How the desktop client is put together
+
+For context, since it explains why so little of this is in the JavaScript.
+
+The AppImage is an ELF stub with a squashfs filesystem appended at offset 188392 (= end of section headers). Inside is a standard Electron tree: =resources/app.asar= holds the renderer and main process bundles, and =resources/app.asar.unpacked/plugins/curse/linux/= holds =Curse.Agent.Host=, a 33 MB stripped .NET NativeAOT binary, plus =libe_sqlite3.so=.
+
+The split is: the agent owns the disk. It detects game installations, enumerates flavors, scans addon folders, computes fingerprints, downloads and extracts archives, and keeps its own SQLite database (=app.db=). The Electron side owns the UI and the catalogue queries. They talk over a WebSocket on =ws://127.0.0.1:<port>/<path>= with a dynamically assigned port (all observed).
+
+That is why =_retail_= and =MurmurHash2= appear in the agent and not in the JavaScript, and it is also why the client is awkward on Linux: the agent has no Proton, Wine, Lutris, =steamapps/compatdata= or =drive_c= awareness anywhere in it (observed by absence - those strings are simply not present), so a Linux user points it at a directory manually.
+
+* Things worth checking if something breaks
+
+- A =403= on every request means the key, not the code.
+- A =404= on =/v1/mods/{id}= means the project id, not the endpoint.
+- An addon that =search= finds but =install= cannot get a file for is almost always a flavor mismatch: check =wowam flavors= and =wowam info=.
+- If =_classic_= stops resolving, the progression expansion rolled over. Get the current list from =GET /v1/games/1/version-types= and update the table in =bin/wowam=.

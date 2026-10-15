@@ -1,0 +1,209 @@
+#+title: wowam usage
+#+description: Complete command, option and configuration reference for wowam
+#+authors: Zach Podbielniak
+#+categories: wow, addons, curseforge, cli
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.1.0
+
+* Synopsis
+
+#+begin_src sh
+wowam [OPTIONS] <command> [ARGUMENTS]
+#+end_src
+
+* Concepts
+
+** Flavor
+
+World of Warcraft keeps each client build in its own directory under the installation root: =_retail_=, =_classic_era_=, =_classic_=, and the test realms that go with them. CurseForge calls these flavors and identifies each with a =gameVersionTypeId=. An addon published for Retail is a different file from the same addon published for Classic Era, so every =wowam= operation is scoped to exactly one flavor.
+
+=wowam= maps a directory name to a flavor key, and a flavor key to a =gameVersionTypeId=. Run =wowam flavors= to see what it found. If only one flavor is installed, =wowam= uses it without being told; otherwise pass =--flavor= or set =flavor:= in the configuration file.
+
+** Managed addon
+
+An addon is managed when =wowam= has a state entry for it: a project id, the file id it installed, and the list of folders that file created under =Interface/AddOns=. The folder list is what makes removal and renames safe - it comes from the archive that was actually extracted, not from a guess about the addon's name.
+
+Addons installed by something else, including the CurseForge client, are unmanaged until =adopt= claims them.
+
+** Addon reference
+
+Commands that name an addon accept any of:
+
+- a numeric CurseForge project id, e.g. =3358=
+- a CurseForge slug, e.g. =deadly-boss-mods= (the last path element of its curseforge.com URL)
+- for commands that act on managed addons, the key under which it is stored, which is its slug
+
+* Commands
+
+** flavors
+
+Lists every =_*_= directory under the installation root with the flavor key and =gameVersionTypeId= =wowam= would use for it. Directories it does not recognise are listed as such rather than guessed at. A missing =.flavor.info= file is flagged, because that usually means the directory is not actually a game client.
+
+Needs no API key.
+
+#+begin_src sh
+wowam flavors
+wowam --wow-path '/games/World of Warcraft' flavors
+#+end_src
+
+** search
+
+Searches CurseForge addons for the active flavor, sorted by popularity. Prints project id, slug, download count and name. =--page-size= controls how many results come back.
+
+#+begin_src sh
+wowam --flavor retail search 'boss mods'
+wowam --flavor retail --page-size 50 search weakauras
+#+end_src
+
+** info
+
+Shows one project: name, slug, summary, authors, download count, website, and every file it publishes for the active flavor with the file id and game version. Use this to pick a specific file id, or to check whether an addon supports your flavor at all.
+
+#+begin_src sh
+wowam --flavor retail info deadly-boss-mods
+wowam --flavor classic_era info 3358
+#+end_src
+
+** install
+
+Resolves each addon, picks its newest file for the active flavor, downloads it, verifies the checksum the API supplied, checks the archive for paths that would escape =Interface/AddOns=, extracts it, and records what it created.
+
+Installing an addon that is already managed reinstalls it: the folders recorded previously are removed first, so a file whose module list changed does not leave orphans behind.
+
+#+begin_src sh
+wowam --flavor retail install deadly-boss-mods details weakauras
+wowam --flavor retail --dry-run install deadly-boss-mods
+#+end_src
+
+** update
+
+For each managed addon, asks CurseForge for the newest file for the active flavor and reinstalls those whose file id has changed. With no arguments it considers every managed addon; otherwise only the ones named.
+
+#+begin_src sh
+wowam --flavor retail update
+wowam --flavor retail update deadly-boss-mods
+wowam --flavor retail --dry-run update
+#+end_src
+
+** outdated
+
+The read-only half of =update=: reports which managed addons have a newer file without touching anything.
+
+#+begin_src sh
+wowam --flavor retail outdated
+#+end_src
+
+** list
+
+Lists the addons =wowam= manages for the active flavor, with project id, installed file id and the folders each one owns. Needs no API key.
+
+** remove
+
+Deletes the folders recorded for each named addon and drops its state entry. Prompts once per addon unless =--yes= is given. Deletion goes through =trash= when it is installed, so a mistake is recoverable; otherwise =rm -rf= is used.
+
+Folder names are validated before anything is deleted: a name containing a path separator or =..= is refused rather than acted on.
+
+#+begin_src sh
+wowam --flavor retail remove details
+wowam --flavor retail --yes remove details weakauras
+wowam --flavor retail --dry-run remove details
+#+end_src
+
+** adopt
+
+Fingerprints every addon folder =wowam= does not already manage and asks CurseForge which project each one belongs to, then records the matches. This is how you migrate off the CurseForge client without reinstalling everything.
+
+Folders CurseForge does not recognise - Blizzard's own addons, anything hand-written, anything from another source - simply do not match and are left alone.
+
+#+begin_src sh
+wowam --flavor retail --dry-run adopt
+wowam --flavor retail adopt
+#+end_src
+
+See [[file:fingerprinting.org][fingerprinting.org]] for what to do if it matches nothing.
+
+** fingerprint
+
+Prints the CurseForge fingerprint of each named file. A debugging aid; it is the =wowam-murmur2= helper with a nicer name.
+
+#+begin_src sh
+wowam fingerprint '_retail_/Interface/AddOns/DBM-Core/DBM-Core.toc'
+#+end_src
+
+* Options
+
+| Option | Meaning |
+|--------+---------|
+| =-p=, =--wow-path DIR= | World of Warcraft installation root, the directory containing =_retail_= and friends |
+| =-f=, =--flavor NAME= | Flavor to act on, as a flavor key (=retail=) or a directory name (=_retail_=) |
+| =-t=, =--type-id N= | Override the =gameVersionTypeId= for the chosen flavor |
+| =-s=, =--page-size N= | Results per page for =search= (default 20) |
+| =-n=, =--dry-run= | Report what would change; download nothing, write nothing, delete nothing |
+| =-y=, =--yes= | Do not prompt before deleting folders |
+| =-q=, =--quiet= | Suppress progress output; errors still print |
+| =-v=, =--verbose= | Log every HTTP request and file operation to stderr |
+| =-h=, =--help= | Usage with examples |
+| =--version= | Version |
+| =--license= | Licensing information |
+
+* Environment
+
+| Variable | Meaning |
+|----------+---------|
+| =WOWAM_API_KEY= | CurseForge Core API key |
+| =WOWAM_WOW_PATH= | World of Warcraft installation root |
+| =WOWAM_API_BASE= | API base URL; exists for the test suite, leave it unset otherwise |
+| =XDG_CONFIG_HOME= | Configuration lives in =$XDG_CONFIG_HOME/wowam/config.yaml= |
+| =XDG_STATE_HOME= | State lives in =$XDG_STATE_HOME/wowam/= |
+
+* Configuration file
+
+=$XDG_CONFIG_HOME/wowam/config.yaml=, by default =~/.config/wowam/config.yaml=:
+
+#+begin_src yaml
+api_key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+wow_path: /games/World of Warcraft
+flavor: retail
+#+end_src
+
+Precedence, highest first: command line option, environment variable, configuration file.
+
+* State files
+
+One file per flavor directory, e.g. =~/.local/state/wowam/_retail_.yaml=:
+
+#+begin_src yaml
+flavor: retail
+flavor_dir: _retail_
+game_version_type_id: 517
+wow_path: /games/World of Warcraft
+addons:
+  deadly-boss-mods:
+    mod_id: 3358
+    name: Deadly Boss Mods (DBM)
+    slug: deadly-boss-mods
+    file_id: 5847291
+    file_name: DBM-11.1.0.zip
+    file_date: "2026-09-30T18:04:11.11Z"
+    display_name: DBM 11.1.0
+    folders:
+      - DBM-Core
+      - DBM-Raids
+#+end_src
+
+Entries created by =adopt= carry =adopted: true= and no file name or date, because the fingerprint response identifies the file but =adopt= does not download it.
+
+* Exit status
+
+| Status | Meaning |
+|--------+---------|
+| 0 | Success |
+| 1 | An error; the message says what |
+| 2 | Usage error, or no command given |
+
+* Caveats
+
+The =_classic_= directory is reused by each Classic progression expansion, so the =gameVersionTypeId= =wowam= defaults to for it will eventually be a release behind. =wowam flavors= marks it; =--type-id= fixes it. The list of ids is in [[file:curseforge-api.org][curseforge-api.org]].
+
+Some projects do not permit API downloads of their files. =install= fails with a message pointing at curseforge.com rather than installing something wrong.

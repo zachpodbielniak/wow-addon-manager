@@ -1,0 +1,114 @@
+#+title: wow-addon-manager
+#+description: Manage World of Warcraft addons from the CurseForge Core API, without the CurseForge desktop client
+#+authors: Zach Podbielniak
+#+categories: wow, addons, curseforge, bash, c
+#+created: 2026-10-15T00:00:00-04:00
+#+updated: 2026-10-15T00:00:00-04:00
+#+version: 0.1.0
+
+* What this is
+
+=wowam= searches, installs, updates and removes World of Warcraft addons straight from the CurseForge Core API. It replaces the CurseForge desktop client for the only thing that client does which matters on Linux: keeping an =Interface/AddOns= directory current.
+
+It is a Bash script plus one small C helper. The script does the API work with =curl= and =yq=; the helper computes the MurmurHash2 fingerprints CurseForge uses to recognise an addon folder it did not install itself.
+
+Every endpoint, game id, class id and =gameVersionTypeId= in here was taken out of the shipped CurseForge AppImage rather than guessed. See [[file:docs/curseforge-api.org][docs/curseforge-api.org]] for where each one came from.
+
+* Why
+
+The official client is an Electron shell around a .NET agent, and the agent has no idea what Proton, Wine or Lutris are. On Linux you point it at a directory by hand and hope. If that is the whole interaction, a script does it better: no Electron, no agent, no ads, no login, and the state lives in a YAML file you can read.
+
+* Requirements
+
+Runtime: =bash= 5.x, =curl=, =yq= (mikefarah, v4), =unzip=. =trash= is used for deletions when present, =rm -rf= otherwise.
+
+Build: =gcc=, GNU =make=, =pkg-config=, GLib 2.x development headers. Tests additionally want =shellcheck= and =python3=.
+
+On Fedora / Immutablue the build dependencies are:
+
+#+begin_src sh
+glibc-devel
+glib2-devel
+gcc
+make
+pkgconf-pkg-config
+ShellCheck
+#+end_src
+
+Runtime packages: =bash=, =curl=, =unzip=, =yq=, =python3= (tests only), =trash-cli= (optional).
+
+* Install
+
+#+begin_src sh
+make
+make tests
+sudo make install            # or: make install PREFIX=$HOME/.local
+#+end_src
+
+* API key
+
+The CurseForge Core API requires a key on every request. Keys are free and self-serve:
+
+1. Sign in at https://console.curseforge.com and create an API key.
+2. Either =export WOWAM_API_KEY=...= or put =api_key: ...= in =~/.config/wowam/config.yaml=.
+
+The desktop client ships its own key hardcoded in its JavaScript bundle. Do not reuse it: it is Overwolf's credential, it is rate limited across every copy of the client, and it can be revoked at any time.
+
+* Configuration
+
+=~/.config/wowam/config.yaml=:
+
+#+begin_src yaml
+api_key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+wow_path: /games/World of Warcraft
+flavor: retail
+#+end_src
+
+=WOWAM_API_KEY= and =WOWAM_WOW_PATH= override the file; =--wow-path=, =--flavor= and =--type-id= override both.
+
+State is one YAML file per flavor under =~/.local/state/wowam/=, named after the flavor directory, e.g. =_retail_.yaml=. It is plain YAML on purpose: if =wowam= gets something wrong you can fix it in an editor.
+
+* Use
+
+#+begin_src sh
+# What is installed, and which flavors wowam recognises
+wowam flavors
+
+# Find and install
+wowam --flavor retail search 'boss mods'
+wowam --flavor retail install deadly-boss-mods
+
+# Take over whatever the CurseForge client already installed
+wowam --flavor retail adopt
+
+# Keep it current
+wowam --flavor retail outdated
+wowam --flavor retail update
+
+# Remove it again
+wowam --flavor retail --yes remove deadly-boss-mods
+#+end_src
+
+=wowam --help= lists every command and option with examples.
+
+* Documentation
+
+- [[file:docs/index.org][docs/index.org]] - documentation index
+- [[file:docs/usage.org][docs/usage.org]] - every command and option in detail
+- [[file:docs/curseforge-api.org][docs/curseforge-api.org]] - the API surface, and where each fact came from
+- [[file:docs/fingerprinting.org][docs/fingerprinting.org]] - how addon folders are recognised, and what is still unverified
+- [[file:docs/architecture.org][docs/architecture.org]] - how the pieces fit together
+- [[file:docs/testing.org][docs/testing.org]] - the test suite and the mock API
+
+* Status
+
+Working, and covered by 85 integration assertions against a mock API plus a GTest suite for the hash. Two things are worth knowing before trusting it:
+
+- The =_classic_= directory is reused by each Classic progression expansion, so its =gameVersionTypeId= is a default, not a fact. Check =wowam flavors= and pass =--type-id= if it is wrong.
+- The fingerprint normalisation used by =adopt= is reconstructed, not documented. It is the one part that may need adjusting against the live API. See [[file:docs/fingerprinting.org][docs/fingerprinting.org]].
+
+* Licence
+
+AGPLv3 or later. See [[file:LICENSE][LICENSE]].
+
+=wowam= is not affiliated with, endorsed by, or supported by Overwolf, CurseForge or Blizzard Entertainment.

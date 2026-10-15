@@ -1,0 +1,21 @@
+# Build output
+/build/
+
+# Editor and tooling droppings
+*~
+\#*\#
+.\#*
+*.o
+*.d
+*.a
+compile_commands.json
+
+# Worktrees live here
+/trees/
+
+# Python bytecode (the test suite imports the mock server)
+__pycache__/
+*.pyc
+
+# Claude Code local settings
+/.claude/settings.local.json
