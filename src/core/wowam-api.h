@@ -22,6 +22,14 @@ G_BEGIN_DECLS
 #define WOWAM_API_DEFAULT_BASE  "https://api.curseforge.com"
 #define WOWAM_API_CONSOLE       "https://console.curseforge.com"
 
+/* The website, whose own download route serves files the Core API refuses
+ * because their author disabled third party API distribution. */
+#define WOWAM_WEB_DEFAULT_BASE  "https://www.curseforge.com"
+
+/* That route, relative to the website base: the mod id then the file id. */
+#define WOWAM_WEB_DOWNLOAD_PATH \
+	"/api/v1/mods/%" G_GINT64_FORMAT "/files/%" G_GINT64_FORMAT "/download"
+
 /* sortField=2 is Popularity in the Core API's sort enumeration. */
 #define WOWAM_SORT_POPULARITY   (2)
 

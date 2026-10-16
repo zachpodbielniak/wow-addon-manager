@@ -366,6 +366,8 @@ start_mock () {
 
 	port="$(cat "${port_file}")"
 	export WOWAM_API_BASE="http://127.0.0.1:${port}"
+	# The website download route lives on the same mock, under /api/v1.
+	export WOWAM_WEB_BASE="http://127.0.0.1:${port}"
 }
 
 # Runs wowam, capturing stdout and stderr together, and reports its status in
@@ -621,7 +623,46 @@ test_undistributable_file () {
 	run_wowam --flavor retail install no-download-addon
 	check 'undistributable file fails cleanly' test "${LAST_STATUS}" -ne 0
 	check 'message points at curseforge.com' file_contains "${SANDBOX}/last-output.txt" 'curseforge.com'
+	check 'message offers the opt-in' \
+		file_contains "${SANDBOX}/last-output.txt" '--allow-web-download'
+	# A 403 from /download-url means the file is not API distributable, not
+	# that the key is bad; saying otherwise sends the reader to the console.
+	check 'message does not blame the api key' \
+		bash -c '! grep -qF "rejected the API key" "'"${SANDBOX}/last-output.txt"'"'
 	check 'no partial folder was left behind' dir_missing "${RETAIL_ADDONS}/NoDownload"
+}
+
+# An addon whose author disabled third party API distribution: the exact
+# fingerprint endpoint will not answer for it, so adopt has to fall through to
+# the fuzzy endpoint, and installing it needs an explicit opt-in.
+test_opted_out_addon () {
+	run_wowam --flavor retail --allow-web-download install no-download-addon
+	check 'opt-in install exits zero' test "${LAST_STATUS}" -eq 0
+	check 'opt-in install creates the folder' dir_exists "${RETAIL_ADDONS}/NoDownload"
+	check 'opt-in install records the file' \
+		file_contains "$(state_file '_retail_')" '900002'
+
+	# Forget it, the way a foreign addon manager would leave it.
+	WOWAM_KEY='no-download-addon' yq -i 'del(.addons[strenv(WOWAM_KEY)])' \
+		"$(state_file '_retail_')"
+
+	run_wowam --flavor retail adopt
+	check 'adopt exits zero with an opted-out folder' test "${LAST_STATUS}" -eq 0
+	check 'the exact endpoint does not claim it' \
+		file_contains "${SANDBOX}/last-output.txt" 'CurseForge matched 0 file(s)'
+	check 'adopt asks the fuzzy endpoint' \
+		file_contains "${SANDBOX}/last-output.txt" 'fuzzy endpoint'
+	check 'the fuzzy endpoint claims it' \
+		file_contains "$(state_file '_retail_')" '900002'
+	check 'the folder is attributed to the right project' \
+		file_contains "$(state_file '_retail_')" 'NoDownload'
+
+	# The environment variable is the same opt-in as the option.
+	run_wowam --flavor retail remove no-download-addon
+	WOWAM_ALLOW_WEB_DOWNLOAD=1 run_wowam --flavor retail install no-download-addon
+	check 'the environment variable opts in too' test "${LAST_STATUS}" -eq 0
+	check 'and installs the folder' dir_exists "${RETAIL_ADDONS}/NoDownload"
+	run_wowam --flavor retail remove no-download-addon
 }
 
 test_backup () {
@@ -1038,6 +1079,7 @@ main () {
 		test_ssh_cleanup
 		test_hostile_archive
 		test_undistributable_file
+		test_opted_out_addon
 		test_missing_api_key
 		test_rejected_api_key
 		test_missing_wow_path

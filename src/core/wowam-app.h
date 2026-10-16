@@ -36,6 +36,9 @@ struct _WowamApp {
 	gint        opt_page_size;
 	gboolean    dry_run;
 	gboolean    assume_yes;
+	/* Opt in to fetching a file the Core API refuses to serve; see
+	 * wowam_app_allow_web_download(). */
+	gboolean    opt_allow_web_download;
 	gboolean    quiet;
 	gboolean    verbose;
 
@@ -82,6 +85,22 @@ wowam_app_require_fs(
 
 /* Opens an API session, failing with a message that says where to get a key
  * when none is configured. */
+/* TRUE when the user has opted in to downloading a file through the
+ * CurseForge website route, for a project whose author disabled third party
+ * API distribution.  Settable with --allow-web-download, the environment
+ * variable WOWAM_ALLOW_WEB_DOWNLOAD, or allow_web_download in the config. */
+gboolean
+wowam_app_allow_web_download(
+    WowamApp   *app
+);
+
+/* The website base used for that route.  WOWAM_WEB_BASE overrides it so the
+ * test suite can point it at the mock; otherwise it is curseforge.com. */
+const gchar *
+wowam_app_web_base(
+    WowamApp   *app
+);
+
 gboolean
 wowam_app_require_api(
     WowamApp   *app,

@@ -163,7 +163,9 @@ Fingerprints every addon folder =wowam= does not already manage and asks CurseFo
 
 Folders CurseForge does not recognise - Blizzard's own addons, anything hand-written, anything from another source - simply do not match and are left alone. =adopt= reports how many folders it could not claim, so an addon it only partly recognised is visible rather than silent.
 
-It is not exhaustive. On a real 140-folder installation it recognised 36 projects covering 49 folders; the rest were either unmatchable or not recognised. Which files contribute to a folder's fingerprint is only partly known, so =adopt= computes two candidate fingerprints per folder and lets the server match whichever it knows. Run it with =--dry-run= first to see what it would claim.
+It runs two lookups. The exact fingerprint endpoint first, then - for whatever it did not claim - the fuzzy endpoint, which is the only one that answers for a project whose author disabled third party API distribution, such as Altoholic or HandyNotes. On the reference 140-folder installation that is the difference between 123 and 140 folders claimed.
+
+Which files contribute to a folder's fingerprint is known for the large majority of addons but not all of them, so =adopt= computes two candidate fingerprints per folder and lets the exact endpoint match whichever it knows. Where the rule is still wrong, the fuzzy endpoint identifies the project but the recorded file is only approximate, so =outdated= lists that addon; one =update= makes the record exact. Run =adopt= with =--dry-run= first to see what it would claim.
 
 Over SSH the =.toc=, =.lua= and =.xml= files are fetched in a single =tar= stream rather than one connection per file, because a real installation has thousands of them.
 
@@ -254,6 +256,24 @@ wowam --quiet fingerprint --addon '_retail_/Interface/AddOns/DBM-Core'
 
 Needs no API key. See [[file:fingerprinting.org][fingerprinting.org]].
 
+** Addons the API will not serve
+
+A project's author can disable third party API distribution. CurseForge then reports no download URL for its files and answers 403 for the dedicated endpoint, so =install= and =update= refuse:
+
+#+begin_src text
+wowam: project 13402 does not allow API downloads of file 9171673.
+Its author disabled third party API distribution.  Pass --allow-web-download to fetch it
+through curseforge.com anyway, or install it by hand from https://www.curseforge.com/wow/addons
+#+end_src
+
+=--allow-web-download= uses the website's own download route instead, which is the one the official client uses. It is off by default and never implied, because the author set that flag deliberately. =WOWAM_ALLOW_WEB_DOWNLOAD=1= and =allow_web_download: true= in the configuration file do the same thing.
+
+#+begin_src sh
+wowam --flavor retail --allow-web-download update altoholic
+#+end_src
+
+Altoholic, the HandyNotes zone plugins and =TradeSkillMaster_AppHelper= are all in this category; =adopt= still identifies them without the option, because identification needs no download.
+
 * Options
 
 | Option | Meaning |
@@ -268,6 +288,7 @@ Needs no API key. See [[file:fingerprinting.org][fingerprinting.org]].
 | =--from-path DIR= | =sync=: installation directory on the source |
 | =--to-path DIR= | =sync=: installation directory on the destination |
 | =-n=, =--dry-run= | Report what would change; download nothing, write nothing, delete nothing |
+| =--allow-web-download= | Fetch a file the API refuses to serve through curseforge.com (see below) |
 | =-y=, =--yes= | Do not prompt before deleting folders |
 | =-q=, =--quiet= | Suppress progress output; errors still print |
 | =-v=, =--verbose= | Log every HTTP request and file operation to stderr |

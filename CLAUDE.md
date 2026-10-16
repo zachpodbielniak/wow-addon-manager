@@ -53,7 +53,7 @@ Zero warnings is a requirement, not a goal. `-Werror` is on; fix causes rather t
 
 ## Testing
 
-`make tests` runs three GTest binaries and a 136-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
+`make tests` runs five GTest binaries and a 188-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
 
 That integration suite predates the rewrite from Bash to C and passed unaltered afterwards. **Keep it that way** — it is the behavioural contract, and it is the reason the rewrite was safe. Tests must stay hermetic: no network, no real CurseForge, no touching `~/.config` or `~/.local/state`.
 
@@ -61,6 +61,10 @@ The mock server carries its own independent implementation of the fingerprint ha
 
 ## The thing most likely to confuse you
 
-`adopt` identifies installed addons by fingerprint. The hash and the fold are solved and pinned to values published by CurseForge. **Which files contribute to a folder's fingerprint is only partly known** — two candidate rules are implemented and both are posted, because they disagree often enough to matter. On a real 140-folder installation that recognises 36 projects covering 49 folders; the rest are unmatchable or unrecognised, and `adopt` reports the count it could not claim.
+`adopt` identifies installed addons by fingerprint, and it needs **two** lookups, not one. The exact endpoint will not answer for a file whose `downloadUrl` is null — a project that opted out of third-party API distribution — so whatever it does not claim goes to `/v1/fingerprints/fuzzy/{gameId}`. The fuzzy endpoint scores a folder's posted values as a whole, so it gets only the manifest-walk value; and the file it names is approximate, so `resolve_fuzzy_file()` re-derives the real one from the project's file list.
 
-`docs/fingerprinting.org` has the algorithm, the measurement table, and the method used to recover it. Read it before touching `src/core/wowam-murmur2.c`.
+The hash and the fold are solved and pinned to published values. The contributing file set is the **load chain** — the folder's own `.toc` files, what they list, what the `.xml` files among them include, and `Bindings.xml` — and it reproduces three quirks of CurseForge's implementation rather than of the game: references resolve case-insensitively, only `<Script file="x"/>` exactly counts, and a `.toc` entry with a load condition contributes nothing. That matches 624 of 652 published modules, and claims all 140 folders on the reference installation.
+
+Identification and distribution are separate: an opted-out addon can be adopted without any option, but downloading it needs the explicit `--allow-web-download`.
+
+`docs/fingerprinting.org` has the algorithm, how it was recovered, and what is still wrong. Read it before touching `src/core/wowam-murmur2.c`.

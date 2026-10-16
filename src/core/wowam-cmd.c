@@ -241,12 +241,17 @@ resolve_download_url(
 
 	path = g_strdup_printf("v1/mods/%" G_GINT64_FORMAT "/files/%" G_GINT64_FORMAT
 	                       "/download-url", mod_id, file_id);
-	response = wowam_api_get(app->api, path, NULL, error);
-	if (NULL == response) {
-		return NULL;
-	}
 
-	data = JSON_NODE_HOLDS_OBJECT(response)
+	/* Deliberately swallows the failure.  This endpoint answers 403 for a
+	 * file whose project disabled third party API distribution, which is
+	 * indistinguishable from a rejected key by status alone - and reporting
+	 * it as a key problem sends the reader to the wrong place.  By this
+	 * point the key has already served a search and a project lookup, so the
+	 * cause is the file, and the error set at the end of this function says
+	 * so.  @error is left for that message. */
+	response = wowam_api_get(app->api, path, NULL, NULL);
+
+	data = (NULL != response && JSON_NODE_HOLDS_OBJECT(response))
 		? json_object_get_member(json_node_get_object(response), "data")
 		: NULL;
 
@@ -259,10 +264,22 @@ resolve_download_url(
 		}
 	}
 
+	/* The website serves what the Core API will not, which is how the
+	 * official client fetches these.  Opt in only: the author disabled third
+	 * party API distribution, and going around that is the user's call. */
+	if (wowam_app_allow_web_download(app)) {
+		wowam_debug("file %" G_GINT64_FORMAT " via the website route", file_id);
+		return g_strdup_printf("%s" WOWAM_WEB_DOWNLOAD_PATH,
+		                       wowam_app_web_base(app), mod_id, file_id);
+	}
+
 	g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_DISTRIBUTABLE,
 	            "project %" G_GINT64_FORMAT " does not allow API downloads of "
-	            "file %" G_GINT64_FORMAT ";\n"
-	            "install it manually from https://www.curseforge.com/wow/addons",
+	            "file %" G_GINT64_FORMAT ".\n"
+	            "Its author disabled third party API distribution.  Pass "
+	            "--allow-web-download to fetch it\n"
+	            "through curseforge.com anyway, or install it by hand from "
+	            "https://www.curseforge.com/wow/addons",
 	            mod_id, file_id);
 	return NULL;
 }
@@ -1387,6 +1404,10 @@ wowam_cmd_remove(
  * adopt
  * -------------------------------------------------------------------------- */
 
+/* How many candidate rules add_folder_fingerprints() evaluates, and so the
+ * size of each folder's slot array.  See docs/fingerprinting.org. */
+#define WOWAM_ADOPT_RULES   (2)
+
 /* Computes a folder's candidate fingerprints and records them.  Which files
  * contribute is only partly known, so both rules are offered and the server
  * matches what it can; see docs/fingerprinting.org.  Extra values cost
@@ -1396,9 +1417,11 @@ add_folder_fingerprints(
     const gchar    *staged_folder,
     const gchar    *folder,
     GArray         *fingerprints,
-    GHashTable     *owners
+    GHashTable     *owners,
+    GHashTable     *by_folder
 ){
 	guint32 values[2];
+	GArray *mine;
 	gsize count;
 	gsize i;
 
@@ -1412,12 +1435,25 @@ add_folder_fingerprints(
 		count++;
 	}
 
+	/* Kept per folder as well as in the flat request list, so that a fuzzy
+	 * match can afterwards be pinned to the exact file whose modules carry
+	 * these values.  Slot order is part of the contract: index 0 is always
+	 * the manifest walk and index 1 always the extension rule, with 0
+	 * meaning "not available", because the fuzzy request may send only the
+	 * first - see wowam_cmd_adopt(). */
+	mine = g_array_sized_new(FALSE, TRUE, sizeof(guint32),
+	                         WOWAM_ADOPT_RULES);
+	g_array_set_size(mine, WOWAM_ADOPT_RULES);
+	g_hash_table_insert(by_folder, g_strdup(folder), mine);
+
 	for (i = 0; i < count; i++) {
 		/* A folder with no contributing files hashes to 0, which is not a
 		 * fingerprint the server knows anything about. */
 		if (0 == values[i]) {
 			continue;
 		}
+
+		g_array_index(mine, guint32, i) = values[i];
 
 		if (g_hash_table_contains(owners, GUINT_TO_POINTER(values[i]))) {
 			continue;
@@ -1427,6 +1463,332 @@ add_folder_fingerprints(
 		g_array_append_val(fingerprints, values[i]);
 		wowam_debug("%s -> %u", folder, values[i]);
 	}
+}
+
+/* The one value to offer the fuzzy endpoint for @folder, or 0 when there is
+ * none.  Unlike the exact endpoint, which scores each posted value on its
+ * own, the fuzzy endpoint treats a folder's list as a whole and answers with
+ * nothing at all when one of the values is wrong: posting both candidate
+ * rules for MikScrollingBattleText turns a match into a miss.  So only the
+ * manifest walk is sent, and the extension rule stands in only when the walk
+ * produced nothing. */
+static guint32
+fuzzy_value_for_folder(
+    GHashTable     *by_folder,
+    const gchar    *folder
+){
+	GArray *mine;
+	guint i;
+
+	mine = g_hash_table_lookup(by_folder, folder);
+	if (NULL == mine) {
+		return 0;
+	}
+
+	for (i = 0; i < mine->len; i++) {
+		guint32 value = g_array_index(mine, guint32, i);
+
+		if (0 != value) {
+			return value;
+		}
+	}
+
+	return 0;
+}
+
+/* TRUE when @folder's computed fingerprints include @value. */
+static gboolean
+folder_has_fingerprint(
+    GHashTable     *by_folder,
+    const gchar    *folder,
+    guint32         value
+){
+	GArray *mine;
+	guint i;
+
+	mine = g_hash_table_lookup(by_folder, folder);
+	if (NULL == mine) {
+		return FALSE;
+	}
+
+	for (i = 0; i < mine->len; i++) {
+		guint32 mine_value = g_array_index(mine, guint32, i);
+
+		/* An empty slot is not a fingerprint; a module hashing to 0 would
+		 * otherwise match every folder that has no .toc. */
+		if (0 != mine_value && value == mine_value) {
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+
+/* The fuzzy endpoint answers with the project and *a* file, chosen by the
+ * server, which is only approximately the installed one: for HandyNotes it
+ * names a release several versions back, and for Altoholic it names a
+ * sibling release whose module list is missing folders this installation
+ * has.  So the file it reports is not trusted for either the file id or the
+ * folder list.
+ *
+ * This walks the project's files for this flavor and picks the one whose
+ * modules carry the most fingerprints computed from disk, which is the
+ * release actually installed.  @candidates are the folder names still
+ * unclaimed; @out_folders receives the ones that file accounts for.
+ *
+ * Returns: the file id, or 0 when no file matches, in which case
+ * @out_folders is left empty and the caller falls back to the server's.
+ */
+static gint64
+resolve_fuzzy_file(
+    WowamApp       *app,
+    gint64          mod_id,
+    GPtrArray      *candidates,
+    GHashTable     *by_folder,
+    GPtrArray      *out_folders
+){
+	g_autoptr(JsonNode) response = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *type_id = NULL;
+	const gchar *query[5];
+	JsonArray *files;
+	gint64 best_id = 0;
+	guint best_count = 0;
+	guint i;
+
+	path = g_strdup_printf("v1/mods/%" G_GINT64_FORMAT "/files", mod_id);
+	type_id = g_strdup_printf("%d", app->flavor->type_id);
+	query[0] = "gameVersionTypeId";
+	query[1] = type_id;
+	query[2] = "pageSize";
+	query[3] = "50";
+	query[4] = NULL;
+
+	/* A failure here is not fatal: the server's own answer still identifies
+	 * the project, which is what adopt is for. */
+	response = wowam_api_get(app->api, path, query, NULL);
+	if (NULL == response) {
+		return 0;
+	}
+
+	files = wowam_json_data_array(response);
+	for (i = 0; NULL != files && i < json_array_get_length(files); i++) {
+		JsonObject *file = json_array_get_object_element(files, i);
+		JsonArray *modules = wowam_json_array(file, "modules");
+		g_autoptr(GPtrArray) matched = NULL;
+		guint j;
+
+		matched = g_ptr_array_new_with_free_func(g_free);
+
+		for (j = 0; NULL != modules && j < json_array_get_length(modules); j++) {
+			JsonObject *module = json_array_get_object_element(modules, j);
+			const gchar *name = wowam_json_string(module, "name");
+			guint32 value = (guint32)wowam_json_int(module, "fingerprint");
+			guint k;
+
+			if (NULL == name) {
+				continue;
+			}
+
+			for (k = 0; k < candidates->len; k++) {
+				if (0 != g_strcmp0(name, g_ptr_array_index(candidates, k))) {
+					continue;
+				}
+
+				if (folder_has_fingerprint(by_folder, name, value)) {
+					g_ptr_array_add(matched, g_strdup(name));
+				}
+
+				break;
+			}
+		}
+
+		/* Files come back newest first, so > keeps the newest on a tie. */
+		if (matched->len > best_count) {
+			guint k;
+
+			best_count = matched->len;
+			best_id = wowam_json_int(file, "id");
+
+			g_ptr_array_set_size(out_folders, 0);
+			for (k = 0; k < matched->len; k++) {
+				g_ptr_array_add(out_folders,
+				                g_strdup(g_ptr_array_index(matched, k)));
+			}
+		}
+	}
+
+	if (0 != best_id) {
+		wowam_debug("pinned mod %" G_GINT64_FORMAT " to file %" G_GINT64_FORMAT
+		            " covering %u folder(s)", mod_id, best_id, best_count);
+	}
+
+	return best_id;
+}
+
+/* Records every match the server returned, one row per project.  Shared by
+ * the exact pass and the fuzzy pass, because both answer with the same
+ * {id, file} shape; @fuzzy only decides whether the reported file id is
+ * trusted or re-derived.  @claimed_folders accumulates the folder names that
+ * were accounted for, so the caller can tell what is left over even on a dry
+ * run, when nothing reaches the state file. */
+static gboolean
+claim_matches(
+    WowamApp       *app,
+    JsonArray      *matches,
+    GPtrArray      *unmanaged,
+    GHashTable     *by_folder,
+    GHashTable     *claimed_folders,
+    gboolean        fuzzy,
+    WowamTable     *table,
+    GError        **error
+){
+	guint i;
+
+	for (i = 0; NULL != matches && i < json_array_get_length(matches); i++) {
+		JsonObject *match = json_array_get_object_element(matches, i);
+		JsonObject *file;
+		JsonArray *modules;
+		g_autoptr(GPtrArray) present = NULL;
+		g_autoptr(JsonNode) mod_response = NULL;
+		JsonObject *mod;
+		g_autofree gchar *joined = NULL;
+		const gchar *mod_name;
+		const gchar *mod_slug;
+		gint64 mod_id;
+		gint64 file_id;
+		guint j;
+
+		mod_id = wowam_json_int(match, "id");
+		file = wowam_json_object(match, "file");
+		file_id = wowam_json_int(file, "id");
+		modules = wowam_json_array(file, "modules");
+
+		/* A fuzzy answer's file is only approximately the installed one, so
+		 * the real release is identified from the project's file list and
+		 * its module names replace the ones the server offered. */
+		if (fuzzy) {
+			g_autoptr(GPtrArray) resolved = NULL;
+			gint64 pinned;
+
+			resolved = g_ptr_array_new_with_free_func(g_free);
+			pinned = resolve_fuzzy_file(app, mod_id, unmanaged, by_folder,
+			                            resolved);
+
+			if (0 != pinned && resolved->len > 0) {
+				guint k;
+
+				file_id = pinned;
+				modules = NULL;
+
+				present = g_ptr_array_new_with_free_func(g_free);
+				for (k = 0; k < resolved->len; k++) {
+					const gchar *name = g_ptr_array_index(resolved, k);
+
+					if (!g_hash_table_contains(claimed_folders, name)) {
+						g_ptr_array_add(present, g_strdup(name));
+					}
+				}
+			}
+		}
+
+		/* Keep only the modules this installation has and nothing else
+		 * already owns.  Both halves matter: a file record lists folders the
+		 * installation may not have, and a large project's record lists
+		 * folders that are separate projects in their own right - Altoholic
+		 * bundles the whole DataStore family, which must stay attributed to
+		 * the DataStore projects that actually installed them. */
+		if (NULL == present) {
+			present = g_ptr_array_new_with_free_func(g_free);
+		}
+
+		for (j = 0; NULL != modules && j < json_array_get_length(modules); j++) {
+			JsonObject *module = json_array_get_object_element(modules, j);
+			const gchar *name = wowam_json_string(module, "name");
+			gboolean duplicate = FALSE;
+			guint k;
+
+			if (NULL == name) {
+				continue;
+			}
+
+			if (g_hash_table_contains(claimed_folders, name)) {
+				continue;
+			}
+
+			/* A file record can name the same module twice. */
+			for (k = 0; k < present->len; k++) {
+				if (0 == g_strcmp0(name, g_ptr_array_index(present, k))) {
+					duplicate = TRUE;
+					break;
+				}
+			}
+
+			if (duplicate) {
+				continue;
+			}
+
+			for (k = 0; k < unmanaged->len; k++) {
+				if (0 == g_strcmp0(name, g_ptr_array_index(unmanaged, k))) {
+					g_ptr_array_add(present, g_strdup(name));
+					break;
+				}
+			}
+		}
+
+		if (0 == present->len) {
+			wowam_debug("match %" G_GINT64_FORMAT " has no folders on disk; skipping",
+			            mod_id);
+			continue;
+		}
+
+		mod_response = fetch_mod(app, mod_id, error);
+		if (NULL == mod_response) {
+			return FALSE;
+		}
+
+		mod = wowam_json_data_object(mod_response);
+		mod_name = wowam_json_string(mod, "name");
+		mod_slug = wowam_json_string(mod, "slug");
+
+		if (NULL == mod_slug) {
+			continue;
+		}
+
+		for (j = 0; j < present->len; j++) {
+			g_hash_table_add(claimed_folders,
+			                 g_strdup(g_ptr_array_index(present, j)));
+		}
+
+		joined = join_strings(present);
+		wowam_table_row(table, (NULL != mod_name) ? mod_name : mod_slug,
+		                mod_slug, joined, NULL);
+
+		if (app->dry_run) {
+			continue;
+		}
+
+		{
+			WowamAddon *addon = g_new0(WowamAddon, 1);
+
+			addon->key = g_strdup(mod_slug);
+			addon->mod_id = mod_id;
+			addon->name = g_strdup(mod_name);
+			addon->slug = g_strdup(mod_slug);
+			addon->file_id = file_id;
+			addon->adopted = TRUE;
+			addon->folders = g_ptr_array_new_with_free_func(g_free);
+
+			for (j = 0; j < present->len; j++) {
+				g_ptr_array_add(addon->folders,
+				                g_strdup(g_ptr_array_index(present, j)));
+			}
+
+			wowam_state_put(app->state, addon);
+		}
+	}
+
+	return TRUE;
 }
 
 gboolean
@@ -1439,9 +1801,13 @@ wowam_cmd_adopt(
 	g_autoptr(GPtrArray) unmanaged = NULL;
 	g_autoptr(GArray) fingerprints = NULL;
 	g_autoptr(GHashTable) owners = NULL;
+	g_autoptr(GHashTable) by_folder = NULL;
+	g_autoptr(GHashTable) claimed_folders = NULL;
+	g_autoptr(GPtrArray) leftover = NULL;
 	g_autofree gchar *staging = NULL;
 	g_autoptr(GString) body = NULL;
 	g_autoptr(JsonNode) response = NULL;
+	g_autoptr(JsonNode) fuzzy_response = NULL;
 	g_autoptr(WowamTable) table = NULL;
 	JsonObject *data;
 	JsonArray *matches;
@@ -1478,6 +1844,9 @@ wowam_cmd_adopt(
 	unmanaged = g_ptr_array_new_with_free_func(g_free);
 	fingerprints = g_array_new(FALSE, FALSE, sizeof(guint32));
 	owners = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+	by_folder = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+	                                  (GDestroyNotify)g_array_unref);
+	claimed_folders = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
 	for (i = 0; i < folders->len; i++) {
 		const gchar *folder = g_ptr_array_index(folders, i);
@@ -1500,7 +1869,7 @@ wowam_cmd_adopt(
 			continue;
 		}
 
-		add_folder_fingerprints(staged, folder, fingerprints, owners);
+		add_folder_fingerprints(staged, folder, fingerprints, owners, by_folder);
 	}
 
 	if (0 == unmanaged->len) {
@@ -1561,15 +1930,6 @@ wowam_cmd_adopt(
 		}
 	}
 
-	if (NULL == matches || 0 == json_array_get_length(matches)) {
-		wowam_print_line(WOWAM_STYLE_WARN,
-		                 "nothing to adopt.  If you expected matches, "
-		                 "see docs/fingerprinting.org");
-		return TRUE;
-	}
-
-	wowam_print_rule();
-
 	/* The project name is the least useful column and the widest - CurseForge
 	 * names carry long parenthetical suffixes - so it shrinks first and the
 	 * slug and folders, which are what the state file keys on and what lands
@@ -1581,91 +1941,97 @@ wowam_cmd_adopt(
 	wowam_table_column(table, "SLUG", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
 	wowam_table_column(table, "FOLDERS", WOWAM_ALIGN_LEFT, WOWAM_STYLE_DIM, TRUE);
 
-	for (i = 0; i < json_array_get_length(matches); i++) {
-		JsonObject *match = json_array_get_object_element(matches, i);
-		JsonObject *file;
-		JsonArray *modules;
-		g_autoptr(GPtrArray) present = NULL;
-		g_autoptr(JsonNode) mod_response = NULL;
-		JsonObject *mod;
-		g_autofree gchar *joined = NULL;
-		const gchar *mod_name;
-		const gchar *mod_slug;
-		gint64 mod_id;
-		gint64 file_id;
-		guint j;
+	if (!claim_matches(app, matches, unmanaged, by_folder, claimed_folders,
+	                   FALSE, table, error)) {
+		return FALSE;
+	}
 
-		mod_id = wowam_json_int(match, "id");
-		file = wowam_json_object(match, "file");
-		file_id = wowam_json_int(file, "id");
-		modules = wowam_json_array(file, "modules");
+	/* The exact endpoint refuses to answer for a file whose downloadUrl is
+	 * null - an author who opted out of third party API distribution - so a
+	 * correct fingerprint for Altoholic or HandyNotes comes back unmatched.
+	 * The fuzzy endpoint does answer for those, and takes the fingerprints
+	 * grouped by folder name rather than as one flat list. */
+	leftover = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < unmanaged->len; i++) {
+		const gchar *folder = g_ptr_array_index(unmanaged, i);
 
-		/* Keep only the modules actually on disk: a file record can list
-		 * folders this installation does not have. */
-		present = g_ptr_array_new_with_free_func(g_free);
-		for (j = 0; NULL != modules && j < json_array_get_length(modules); j++) {
-			JsonObject *module = json_array_get_object_element(modules, j);
-			const gchar *name = wowam_json_string(module, "name");
-			guint k;
-
-			if (NULL == name) {
-				continue;
-			}
-
-			for (k = 0; k < folders->len; k++) {
-				if (0 == g_strcmp0(name, g_ptr_array_index(folders, k))) {
-					g_ptr_array_add(present, g_strdup(name));
-					break;
-				}
-			}
-		}
-
-		if (0 == present->len) {
-			wowam_debug("match %" G_GINT64_FORMAT " has no folders on disk; skipping",
-			            mod_id);
+		if (g_hash_table_contains(claimed_folders, folder)) {
 			continue;
 		}
 
-		mod_response = fetch_mod(app, mod_id, error);
-		if (NULL == mod_response) {
-			return FALSE;
-		}
-
-		mod = wowam_json_data_object(mod_response);
-		mod_name = wowam_json_string(mod, "name");
-		mod_slug = wowam_json_string(mod, "slug");
-
-		if (NULL == mod_slug) {
+		if (0 == fuzzy_value_for_folder(by_folder, folder)) {
 			continue;
 		}
 
-		joined = join_strings(present);
-		wowam_table_row(table, (NULL != mod_name) ? mod_name : mod_slug,
-		                mod_slug, joined, NULL);
+		g_ptr_array_add(leftover, g_strdup(folder));
+	}
 
-		if (app->dry_run) {
-			continue;
-		}
+	if (leftover->len > 0) {
+		g_autoptr(GString) fuzzy_body = NULL;
+		g_autofree gchar *fuzzy_path = NULL;
 
-		{
-			WowamAddon *addon = g_new0(WowamAddon, 1);
+		wowam_print_line(WOWAM_STYLE_DIM,
+		                 "asking the fuzzy endpoint about %u folder(s)",
+		                 leftover->len);
 
-			addon->key = g_strdup(mod_slug);
-			addon->mod_id = mod_id;
-			addon->name = g_strdup(mod_name);
-			addon->slug = g_strdup(mod_slug);
-			addon->file_id = file_id;
-			addon->adopted = TRUE;
-			addon->folders = g_ptr_array_new_with_free_func(g_free);
+		fuzzy_body = g_string_new(NULL);
+		g_string_append_printf(fuzzy_body,
+		                       "{\"gameId\":%d,\"fingerprints\":[",
+		                       WOWAM_WOW_GAME_ID);
 
-			for (j = 0; j < present->len; j++) {
-				g_ptr_array_add(addon->folders,
-				                g_strdup(g_ptr_array_index(present, j)));
+		for (i = 0; i < leftover->len; i++) {
+			const gchar *folder = g_ptr_array_index(leftover, i);
+			g_autofree gchar *escaped = NULL;
+
+			if (i > 0) {
+				g_string_append_c(fuzzy_body, ',');
 			}
 
-			wowam_state_put(app->state, addon);
+			/* A folder name is a directory entry and can contain a quote or
+			 * a backslash, so it is escaped rather than interpolated. */
+			escaped = g_strescape(folder, NULL);
+			g_string_append_printf(fuzzy_body,
+			                       "{\"foldername\":\"%s\",\"fingerprints\":[%u]}",
+			                       escaped,
+			                       fuzzy_value_for_folder(by_folder, folder));
+		}
+
+		g_string_append(fuzzy_body, "]}");
+
+		fuzzy_path = g_strdup_printf("v1/fingerprints/fuzzy/%d",
+		                             WOWAM_WOW_GAME_ID);
+
+		/* A fuzzy failure must not lose the exact matches already claimed. */
+		fuzzy_response = wowam_api_post(app->api, fuzzy_path, fuzzy_body->str,
+		                                NULL);
+		if (NULL != fuzzy_response) {
+			JsonArray *fuzzy_matches;
+
+			fuzzy_matches = wowam_json_array(
+				wowam_json_data_object(fuzzy_response), "fuzzyMatches");
+
+			wowam_print_line(WOWAM_STYLE_DIM, "fuzzy matched %u project(s)",
+			                 (NULL != fuzzy_matches)
+			                 ? json_array_get_length(fuzzy_matches) : 0);
+
+			if (!claim_matches(app, fuzzy_matches, unmanaged, by_folder,
+			                   claimed_folders, TRUE, table, error)) {
+				return FALSE;
+			}
+		} else {
+			wowam_print_line(WOWAM_STYLE_WARN,
+			                 "the fuzzy endpoint did not answer");
 		}
 	}
+
+	if (0 == wowam_table_rows(table)) {
+		wowam_print_line(WOWAM_STYLE_WARN,
+		                 "nothing to adopt.  If you expected matches, "
+		                 "see docs/fingerprinting.org");
+		return TRUE;
+	}
+
+	wowam_print_rule();
 
 	wowam_table_print(table);
 
@@ -1677,19 +2043,14 @@ wowam_cmd_adopt(
 	wowam_print_line(WOWAM_STYLE_GOOD, "claimed %u addon(s)",
 	                 wowam_table_rows(table));
 
-	if (app->dry_run) {
-		wowam_print_line(WOWAM_STYLE_DIM,
-		                 "dry run: nothing was written");
-		return TRUE;
-	}
-
 	/* A match only claims the folders its own file record lists, so an addon
 	 * whose module set changed between releases can leave siblings behind.
-	 * Report them rather than let them look managed. */
+	 * Report them rather than let them look managed.  Counted from what was
+	 * claimed rather than from the state file, so a dry run reports it too. */
 	for (i = 0; i < unmanaged->len; i++) {
 		const gchar *folder = g_ptr_array_index(unmanaged, i);
 
-		if (NULL == wowam_state_owner_of_folder(app->state, folder)) {
+		if (!g_hash_table_contains(claimed_folders, folder)) {
 			remaining++;
 		}
 	}
@@ -1697,6 +2058,11 @@ wowam_cmd_adopt(
 	if (remaining > 0) {
 		wowam_print_line(WOWAM_STYLE_WARN, "%u folder(s) still unmanaged",
 		                 remaining);
+	}
+
+	if (app->dry_run) {
+		wowam_print_line(WOWAM_STYLE_DIM,
+		                 "dry run: nothing was written");
 	}
 
 	return TRUE;

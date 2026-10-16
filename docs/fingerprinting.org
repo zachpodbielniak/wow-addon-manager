@@ -81,15 +81,46 @@ Three things broke it open.
 
 One check is worth remembering: posting a published =modules[].fingerprint= and a locally computed value together to =/v1/fingerprints/{gameId}= and seeing which comes back in =exactFingerprints= confirms that the published value is exactly what the endpoint matches on. It is the fastest way to tell "my hash is wrong" from "this addon is not on CurseForge".
 
+* Two lookups, not one
+
+A correct fingerprint is not enough on its own, because =/v1/fingerprints/{gameId}= *will not answer for a file whose =downloadUrl= is null* - a project whose author disabled third party API distribution. Altoholic is the clearest case: all ten of its folders compute to exactly the values CurseForge publishes for file 9171673, and the exact endpoint returns none of them.
+
+=/v1/fingerprints/fuzzy/{gameId}= does answer for those. It takes the fingerprints grouped by folder name rather than as one flat list:
+
+#+begin_src json
+{"gameId": 1, "fingerprints": [{"foldername": "Altoholic", "fingerprints": [2295260526]}]}
+#+end_src
+
+Two things about it are easy to get wrong:
+
+- *It scores a folder's list as a whole.* The exact endpoint judges each posted value independently, so offering both candidate rules costs nothing. The fuzzy endpoint does not: posting both of MikScrollingBattleText's candidates turns a match into a miss. Only the manifest walk is sent.
+- *The file it names is approximate.* For HandyNotes it names a release several versions back; for Altoholic it names a sibling release whose module list is missing folders the installation has. So neither the file id nor the folder list from a fuzzy answer is used directly. =resolve_fuzzy_file()= walks the project's files for the flavor and picks the one whose modules carry the most fingerprints computed from disk, and that file's module names are the folders claimed.
+
+=adopt= therefore runs the exact pass first and sends only what it did not claim to the fuzzy pass. On the reference installation that is the difference between 123 and 140 of 140 folders.
+
+* Downloading what the API will not serve
+
+Identification and distribution are separate problems. A project that disabled third party API distribution returns null for =downloadUrl=, and =/v1/mods/{id}/files/{id}/download-url= answers *403* - which by status alone is indistinguishable from a rejected key, so that failure is deliberately not propagated; the error raised instead names the file.
+
+The website's own route still serves the file, and is what the official client uses:
+
+#+begin_src text
+https://www.curseforge.com/api/v1/mods/{modId}/files/{fileId}/download
+#+end_src
+
+It needs no key and no particular user agent, and redirects to the same CDN. =--allow-web-download= (or =WOWAM_ALLOW_WEB_DOWNLOAD=, or =allow_web_download= in the config) enables it. It is off by default and never implied: the author set that flag deliberately, and going around it is the user's decision, not the tool's. =WOWAM_WEB_BASE= overrides the base so the test suite can point it at the mock.
+
+One consequence worth knowing: for an addon whose fingerprint rule is still wrong, the file id recorded by a fuzzy adopt is only approximate, so =outdated= lists it. One =update= replaces it with the file id actually installed, and tracking is exact from then on.
+
 * What is still unknown
 
 28 of 652 published modules still disagree. They share a shape: an addon bundling a large library whose files are reached in a way the walk does not model. =Clique= (=libs/AceGUI-3.0/= and its widgets) and =TargetedSpells= (=Libs/LibEditMode/widgets/=) are the worked examples, and neither is explained by any addition or removal of up to three files - so something structural is missing rather than one more special case.
 
 CurseForge's packager also rewrites files at publish time: it substitutes version keywords in the =.toc= and processes =@no-lib-strip@= blocks. For some addons the fingerprint may therefore be computed over bytes the downloaded artifact does not show, which is unrecoverable from the artifact alone.
 
-=/v1/fingerprints/fuzzy/{gameId}= appears in the agent's string table and has still not been tried. It exists to match folders whose contents have drifted, which is the other remaining population: a local copy that has been edited by hand.
+HandyNotes is the sharpest example, because the uncertainty is gone from everywhere else: a freshly downloaded v159 whose bytes verify against the published SHA1, the fingerprint published for that exact file, and a manifest walk that reaches *every one* of its 77 script files - no =.toc=, =.lua= or =.xml= left out. It still folds to the wrong value, and no subset, no directory-level exclusion, no extension set and no reference multiplicity recovers it. Whatever the remaining difference is, it is not "which script files".
 
-=adopt= therefore reports the count it could not claim rather than implying it got everything, and =install= remains authoritative: it records the folder list from the archive it extracted.
+=adopt= reports the count it could not claim rather than implying it got everything, and =install= remains authoritative: it records the folder list from the archive it extracted.
 
 * How to extend the search
 

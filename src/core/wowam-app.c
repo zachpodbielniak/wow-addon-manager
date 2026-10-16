@@ -36,6 +36,67 @@ resolve_setting(
 	return wowam_config_get(app->config, key);
 }
 
+/**
+ * wowam_app_allow_web_download:
+ * @app: the application
+ *
+ * Whether to fall back to the CurseForge website's download route for a file
+ * the Core API will not serve.  A project's author can disable third party
+ * API distribution, which makes both the file record's downloadUrl and the
+ * /download-url endpoint refuse; the website still serves it, and that is
+ * the route the official client uses.  Routing around the author's setting
+ * is the user's decision, so it is off by default and never implied.
+ *
+ * Returns: %TRUE when the option, the environment variable or the
+ *   configuration file enables it
+ */
+gboolean
+wowam_app_allow_web_download(
+    WowamApp   *app
+){
+	const gchar *value;
+
+	g_return_val_if_fail(app != NULL, FALSE);
+
+	if (app->opt_allow_web_download) {
+		return TRUE;
+	}
+
+	value = resolve_setting(app, NULL, "WOWAM_ALLOW_WEB_DOWNLOAD",
+	                        "allow_web_download");
+	if (NULL == value) {
+		return FALSE;
+	}
+
+	return (0 == g_ascii_strcasecmp(value, "true")
+	        || 0 == g_ascii_strcasecmp(value, "yes")
+	        || 0 == g_strcmp0(value, "1"));
+}
+
+/**
+ * wowam_app_web_base:
+ * @app: the application
+ *
+ * Returns: (transfer none): the base URL for the website download route
+ */
+const gchar *
+wowam_app_web_base(
+    WowamApp   *app
+){
+	const gchar *base;
+
+	g_return_val_if_fail(app != NULL, WOWAM_WEB_DEFAULT_BASE);
+
+	/* Mirrors WOWAM_API_BASE: the test suite needs this route to reach the
+	 * mock rather than curseforge.com. */
+	base = g_getenv("WOWAM_WEB_BASE");
+	if (NULL != base && '\0' != base[0]) {
+		return base;
+	}
+
+	return WOWAM_WEB_DEFAULT_BASE;
+}
+
 gboolean
 wowam_app_init(
     WowamApp   *app,

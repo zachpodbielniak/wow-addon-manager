@@ -72,6 +72,9 @@ static GOptionEntry entries[] = {
 	  "Override the gameVersionTypeId for the flavor", "N" },
 	{ "page-size", 's', 0, G_OPTION_ARG_INT, &application.opt_page_size,
 	  "Results per page for search (default 20)", "N" },
+	{ "allow-web-download", 0, 0, G_OPTION_ARG_NONE,
+	  &application.opt_allow_web_download,
+	  "Fetch files the API refuses to serve through curseforge.com", NULL },
 	{ "dry-run", 'n', 0, G_OPTION_ARG_NONE, &application.dry_run,
 	  "Report what would change, touch nothing", NULL },
 	{ "yes", 'y', 0, G_OPTION_ARG_NONE, &application.assume_yes,
@@ -133,6 +136,8 @@ build_description(void)
 		"  WOWAM_HOST                 ssh destination holding the installation\n"
 		"  WOWAM_WOW_PATH             World of Warcraft installation directory\n"
 		"  WOWAM_API_BASE             Override the API base URL (testing only)\n"
+		"  WOWAM_WEB_BASE             Override the website base URL (testing only)\n"
+		"  WOWAM_ALLOW_WEB_DOWNLOAD   Same as --allow-web-download\n"
 		"  WOWAM_SSH                  ssh program to use (testing only)\n"
 		"\n"
 		"Configuration (%s):\n"

@@ -289,6 +289,14 @@ class Handler(BaseHTTPRequestHandler):
 			self.serve_archive(catalog, match.group(1), match.group(2))
 			return
 
+		# The website's own download route, which serves what the Core API
+		# refuses.  WOWAM_WEB_BASE points wowam here.  Also key free: it is
+		# not part of the Core API.
+		match = re.fullmatch(r'/api/v1/mods/(\d+)/files/(\d+)/download', path)
+		if match:
+			self.serve_archive(catalog, match.group(1), match.group(2))
+			return
+
 		if not self.require_key():
 			return
 
@@ -327,6 +335,11 @@ class Handler(BaseHTTPRequestHandler):
 		catalog = load_catalog()
 
 		if not self.require_key():
+			return
+
+		match = re.fullmatch(r'/v1/fingerprints/fuzzy/(\d+)', parsed.path)
+		if match:
+			self.serve_fuzzy_fingerprints(catalog)
 			return
 
 		match = re.fullmatch(r'/v1/fingerprints/(\d+)', parsed.path)
@@ -437,6 +450,12 @@ class Handler(BaseHTTPRequestHandler):
 		for mod in catalog['mods']:
 			for type_id, specs in mod.get('files', {}).items():
 				for spec in specs:
+					# The real endpoint will not answer for a file whose
+					# downloadUrl is null, which is why adopt needs the fuzzy
+					# endpoint as well; see docs/fingerprinting.org.
+					if spec.get('no_download'):
+						continue
+
 					record = file_record(mod, type_id, spec, self.base_url())
 					hits = [
 						module for module in record['modules']
@@ -469,6 +488,51 @@ class Handler(BaseHTTPRequestHandler):
 				'unmatchedFingerprints': [],
 			}
 		})
+
+
+	def serve_fuzzy_fingerprints(self, catalog):
+		"""Match on folder name as well as fingerprint, including files the
+		exact endpoint refuses to answer for.
+
+		The request groups fingerprints under a folder name:
+		{"gameId": 1, "fingerprints": [{"foldername": "X",
+		"fingerprints": [123]}]}.
+		"""
+		length = int(self.headers.get('Content-Length', '0'))
+		payload = json.loads(self.rfile.read(length) or b'{}')
+
+		asked = {}
+		for entry in payload.get('fingerprints', []):
+			name = entry.get('foldername')
+			if name:
+				asked[name] = set(int(v) for v in entry.get('fingerprints', []))
+
+		matches = []
+		seen = set()
+
+		for mod in catalog['mods']:
+			for type_id, specs in mod.get('files', {}).items():
+				for spec in specs:
+					record = file_record(mod, type_id, spec, self.base_url())
+					hit = False
+
+					for module in record['modules']:
+						values = asked.get(module['name'])
+						if values and module['fingerprint'] in values:
+							hit = True
+							break
+
+					if not hit or int(mod['id']) in seen:
+						continue
+
+					seen.add(int(mod['id']))
+					matches.append({
+						'id': int(mod['id']),
+						'file': record,
+						'latestFiles': [record],
+					})
+
+		self.send_json({'data': {'fuzzyMatches': matches}})
 
 
 def build_evil_archive():
