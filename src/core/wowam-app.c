@@ -36,6 +36,49 @@ resolve_setting(
 	return wowam_config_get(app->config, key);
 }
 
+/* TRUE when @host names this machine.  Compared on the short name as well as
+ * the whole one, so that "sd-zach", "sd-zach.lan" and a fully qualified
+ * local hostname all recognise each other, and case insensitively because
+ * DNS names are. */
+static gboolean
+host_is_this_machine(
+    const gchar    *host
+){
+	g_autofree gchar *host_short = NULL;
+	g_autofree gchar *local_short = NULL;
+	const gchar *local;
+	const gchar *dot;
+
+	if (NULL == host || '\0' == host[0]) {
+		return FALSE;
+	}
+
+	/* A destination carrying a user or a port is an explicit ssh request,
+	 * not a plain hostname, and is left alone. */
+	if (NULL != strchr(host, '@') || NULL != strchr(host, ':')) {
+		return FALSE;
+	}
+
+	local = g_get_host_name();
+	if (NULL == local || '\0' == local[0]) {
+		return FALSE;
+	}
+
+	if (0 == g_ascii_strcasecmp(host, local)) {
+		return TRUE;
+	}
+
+	dot = strchr(host, '.');
+	host_short = (NULL != dot) ? g_strndup(host, (gsize)(dot - host))
+	                           : g_strdup(host);
+
+	dot = strchr(local, '.');
+	local_short = (NULL != dot) ? g_strndup(local, (gsize)(dot - local))
+	                            : g_strdup(local);
+
+	return (0 == g_ascii_strcasecmp(host_short, local_short));
+}
+
 /* A setting scoped to the host being acted on, which beats the global one.
  * The configuration file nests these:
  *
@@ -52,15 +95,32 @@ resolve_host_setting(
     const gchar    *key
 ){
 	g_autofree gchar *scoped = NULL;
+	const gchar *value;
 
-	if (NULL == app->host) {
-		/* This machine.  A "local" block keeps the global keys free for
-		 * settings that are not per machine at all, such as the API key. */
-		scoped = g_strconcat("hosts.local.", key, NULL);
-	} else {
+	if (NULL != app->host) {
 		scoped = g_strconcat("hosts.", app->host, ".", key, NULL);
+		return wowam_config_get(app->config, scoped);
 	}
 
+	/* Acting on this machine.  The configured name still selects its block,
+	 * because a host that turned out to be this machine must keep the
+	 * settings written for it - running wowam on sd-zach has to find
+	 * hosts.sd-zach.wow_path, not fall back to a global path meant for some
+	 * other machine. */
+	if (NULL != app->host_alias) {
+		g_autofree gchar *by_alias = NULL;
+
+		by_alias = g_strconcat("hosts.", app->host_alias, ".", key, NULL);
+		value = wowam_config_get(app->config, by_alias);
+
+		if (NULL != value) {
+			return value;
+		}
+	}
+
+	/* A "local" block keeps the global keys free for settings that are not
+	 * per machine at all, such as the API key. */
+	scoped = g_strconcat("hosts.local.", key, NULL);
 	return wowam_config_get(app->config, scoped);
 }
 
@@ -249,6 +309,7 @@ wowam_app_clear(
 	g_clear_pointer(&app->opt_to_path, g_free);
 	g_clear_pointer(&app->fingerprint_extensions, g_free);
 	g_clear_pointer(&app->host, g_free);
+	g_clear_pointer(&app->host_alias, g_free);
 	g_clear_pointer(&app->wow_path, g_free);
 	g_clear_pointer(&app->addons_dir, g_free);
 	g_clear_pointer(&app->state_path, g_free);
@@ -276,8 +337,20 @@ wowam_app_require_fs(
 	}
 
 	if (NULL != host && '\0' != host[0]) {
-		app->host = g_strdup(host);
-		wowam_debug("operating on %s over ssh", app->host);
+		/* A configuration file is shared between machines, so the host it
+		 * names is this machine about half the time.  Going out through ssh
+		 * to reach our own filesystem would work, but it needs a key and a
+		 * listening sshd for no benefit, so it is treated as local.  The
+		 * name is kept as an alias: it still selects this machine's block
+		 * in the configuration file. */
+		if (host_is_this_machine(host)) {
+			app->host_alias = g_strdup(host);
+			wowam_debug("%s is this machine; working locally", host);
+			host = NULL;
+		} else {
+			app->host = g_strdup(host);
+			wowam_debug("operating on %s over ssh", app->host);
+		}
 	}
 
 	app->fs = wowam_fs_new(app->host, app->work_dir, error);
@@ -457,7 +530,14 @@ wowam_app_require_flavor(
 
 	app->addons_dir = g_build_filename(app->wow_path, app->flavor->directory,
 	                                   "Interface", "AddOns", NULL);
-	app->state_path = wowam_state_path_for(app->host, app->flavor->directory);
+	/* Scoped by the configured name even when that name turned out to be
+	 * this machine, so one installation keeps one state file.  Managing
+	 * mob-zach over ssh and running on mob-zach directly describe the same
+	 * AddOns directory, and giving them separate files would let the two
+	 * views of it drift apart. */
+	app->state_path = wowam_state_path_for(
+		(NULL != app->host) ? app->host : app->host_alias,
+		app->flavor->directory);
 
 	if (app->flavor->ambiguous && app->opt_type_id <= 0) {
 		wowam_debug("%s is reused across Classic expansions; assuming %s (%d). "

@@ -723,6 +723,7 @@ wowam_cmd_flavors(
 		                (NULL != note) ? note : "", NULL);
 	}
 
+	wowam_table_sort(table, 0);
 	wowam_table_print(table);
 
 	if (0 == flavors->len) {
@@ -826,6 +827,10 @@ wowam_cmd_search(
 		                NULL);
 	}
 
+	/* The API still returns the most popular projects, so the page is
+	 * chosen by popularity; within it the rows read by name, which is what
+	 * you scan a result list for. */
+	wowam_table_sort(table, 3);
 	wowam_table_print(table);
 	return TRUE;
 }
@@ -1244,6 +1249,7 @@ wowam_cmd_list(
 		wowam_table_row(table, addon->key, mod_id, file_id, folders, NULL);
 	}
 
+	wowam_table_sort(table, 0);
 	wowam_table_print(table);
 	wowam_print_rule();
 	wowam_print_line(WOWAM_STYLE_DIM, "%u managed for %s",
@@ -1403,6 +1409,7 @@ wowam_cmd_outdated(
 		                available, NULL);
 	}
 
+	wowam_table_sort(table, 0);
 	wowam_table_print(table);
 	wowam_print_rule();
 	wowam_print_line(WOWAM_STYLE_WARN, "%u of %u addon(s) have a newer file",
@@ -2213,6 +2220,7 @@ wowam_cmd_adopt(
 
 	wowam_print_rule();
 
+	wowam_table_sort(table, 0);
 	wowam_table_print(table);
 
 	if (!wowam_app_save_state(app, error)) {

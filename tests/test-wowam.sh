@@ -240,6 +240,13 @@ setup_sandbox () {
 	set -o errexit
 	set -o nounset
 
+	# A record of every invocation, so a test can assert that a command did
+	# not reach for ssh at all.
+	if [[ -n ${WOWAM_TEST_SSH_LOG:-} ]]
+	then
+		printf '%s\n' "${*}" >> "${WOWAM_TEST_SSH_LOG}"
+	fi
+
 	destination=''
 	remote_command=''
 	close_stdin=0
@@ -1078,6 +1085,106 @@ test_config_file () {
 	export WOWAM_API_KEY="${saved_key}"
 }
 
+# One column of the last piped table, body only, written to a file.  Rows are
+# tab separated, so the untabbed summary lines around the table drop out.
+table_column () {
+	tail -n +2 "${SANDBOX}/last-output.txt" \
+		| awk -F'\t' -v column="${1}" 'NF > 1 && $column != "" { print $column }' \
+		> "${2}"
+}
+
+# Whether a file's lines are already in case insensitive order.  Compared in
+# the ambient locale, which is the one wowam collated in.
+is_sorted () {
+	sort -f -- "${1}" > "${1}.sorted"
+	cmp -s -- "${1}" "${1}.sorted"
+}
+
+# Every addon listing reads in name order, however the rows were produced.
+test_tables_are_sorted () {
+	run_wowam --flavor retail list
+	check 'list exits zero' test "${LAST_STATUS}" -eq 0
+
+	# Piped output is tab separated with a header, so the body's first
+	# column is the addon name.
+	table_column 1 "${SANDBOX}/list-names.txt"
+	check 'list has rows to order' test -s "${SANDBOX}/list-names.txt"
+	check 'list is sorted by addon name' is_sorted "${SANDBOX}/list-names.txt"
+
+	run_wowam --flavor retail search boss
+	check 'search exits zero' test "${LAST_STATUS}" -eq 0
+	table_column 4 "${SANDBOX}/search-names.txt"
+	check 'search is sorted by name' is_sorted "${SANDBOX}/search-names.txt"
+
+	# fingerprint keeps the order of the paths it was given, because that is
+	# the order the caller asked about, not a listing to browse.
+	run_wowam fingerprint --addon "${RETAIL_ADDONS}/Details" \
+		"${RETAIL_ADDONS}/HandRolledAddon"
+	table_column 3 "${SANDBOX}/fingerprint-paths.txt"
+	check 'fingerprint keeps argument order' \
+		grep -q 'Details$' <(head -1 "${SANDBOX}/fingerprint-paths.txt")
+}
+
+# A host naming this machine is worked on directly: going out through ssh to
+# reach our own filesystem needs a key and a listening sshd for no benefit.
+test_local_hostname_is_not_remote () {
+	local saved_path="${WOWAM_WOW_PATH}"
+	local this_host
+
+	this_host="$(hostname)"
+
+	mkdir -p -- "${XDG_CONFIG_HOME}/wowam"
+	cat > "${XDG_CONFIG_HOME}/wowam/config.yaml" <<-CONFIG
+	flavor: retail
+	host: ${this_host}
+	hosts:
+	  ${this_host}:
+	    wow_path: ${WOW_DIR}
+	CONFIG
+
+	unset WOWAM_WOW_PATH
+
+	# The ssh shim counts its invocations, so a run that touched ssh is
+	# detectable.  Nothing here should.
+	: > "${SANDBOX}/ssh-calls.txt"
+	export WOWAM_TEST_SSH_LOG="${SANDBOX}/ssh-calls.txt"
+
+	run_wowam list
+	check 'a host naming this machine still works' test "${LAST_STATUS}" -eq 0
+	check 'and does not go through ssh' test ! -s "${SANDBOX}/ssh-calls.txt"
+
+	# The short name matches a fully qualified local hostname and vice versa.
+	cat > "${XDG_CONFIG_HOME}/wowam/config.yaml" <<-CONFIG
+	flavor: retail
+	host: ${this_host%%.*}
+	hosts:
+	  ${this_host%%.*}:
+	    wow_path: ${WOW_DIR}
+	CONFIG
+
+	run_wowam list
+	check 'the short hostname matches too' test "${LAST_STATUS}" -eq 0
+
+	# Its hosts.<name> block still applies, which is the point of keeping
+	# the name as an alias: a wrong global path must not win.
+	cat > "${XDG_CONFIG_HOME}/wowam/config.yaml" <<-CONFIG
+	flavor: retail
+	host: ${this_host}
+	wow_path: /nonexistent/global
+	hosts:
+	  ${this_host}:
+	    wow_path: ${WOW_DIR}
+	CONFIG
+
+	run_wowam list
+	check 'the local host keeps its own config block' \
+		test "${LAST_STATUS}" -eq 0
+
+	rm -f -- "${XDG_CONFIG_HOME}/wowam/config.yaml"
+	unset WOWAM_TEST_SSH_LOG
+	export WOWAM_WOW_PATH="${saved_path}"
+}
+
 # Downloading several archives at once must produce exactly what downloading
 # them one at a time produces; only the network stage overlaps.
 test_parallel_downloads () {
@@ -1159,6 +1266,8 @@ main () {
 		test_missing_wow_path
 		test_config_file
 		test_parallel_downloads
+		test_tables_are_sorted
+		test_local_hostname_is_not_remote
 	)
 	local suite
 

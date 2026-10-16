@@ -116,6 +116,108 @@ print_table(
 	wowam_table_print(table);
 }
 
+/* Reads a sorted table's first column back, in printed order. */
+static GStrv
+sorted_first_column(
+    WowamTable *table
+){
+	g_autofree gchar *output = NULL;
+	g_auto(GStrv) lines = NULL;
+	GPtrArray *names;
+	gsize i;
+
+	wowam_table_sort(table, 0);
+	output = capture(print_table, table);
+	lines = g_strsplit(output, "\n", -1);
+
+	names = g_ptr_array_new();
+
+	/* lines[0] is the header; a trailing empty line ends the split. */
+	for (i = 1; NULL != lines[i] && '\0' != lines[i][0]; i++) {
+		g_auto(GStrv) cells = g_strsplit(lines[i], "\t", -1);
+
+		g_ptr_array_add(names, g_strdup(cells[0]));
+	}
+
+	g_ptr_array_add(names, NULL);
+	return (GStrv)g_ptr_array_free(names, FALSE);
+}
+
+/* Rows come out ordered by the chosen column, ignoring case, whatever order
+ * they were added in. */
+static void
+test_table_sorts_by_column(void)
+{
+	g_autoptr(WowamTable) table = NULL;
+	g_auto(GStrv) names = NULL;
+
+	table = wowam_table_new();
+	wowam_table_column(table, "ADDON", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
+	wowam_table_column(table, "ID", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_ID, FALSE);
+
+	wowam_table_row(table, "tomtom", "18808", NULL);
+	wowam_table_row(table, "Altoholic", "13402", NULL);
+	wowam_table_row(table, "details", "61284", NULL);
+	wowam_table_row(table, "BigWigs", "48180", NULL);
+
+	names = sorted_first_column(table);
+
+	g_assert_cmpuint(g_strv_length(names), ==, 4);
+	g_assert_cmpstr(names[0], ==, "Altoholic");
+	g_assert_cmpstr(names[1], ==, "BigWigs");
+	g_assert_cmpstr(names[2], ==, "details");
+	g_assert_cmpstr(names[3], ==, "tomtom");
+}
+
+/* A run of digits is one number, so Phase2 precedes Phase10 - which plain
+ * string ordering gets backwards. */
+static void
+test_table_sort_is_numeric(void)
+{
+	g_autoptr(WowamTable) table = NULL;
+	g_auto(GStrv) names = NULL;
+
+	table = wowam_table_new();
+	wowam_table_column(table, "ADDON", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
+
+	wowam_table_row(table, "Phase10", NULL);
+	wowam_table_row(table, "Phase2", NULL);
+	wowam_table_row(table, "Phase007", NULL);
+	wowam_table_row(table, "Phase1", NULL);
+
+	names = sorted_first_column(table);
+
+	g_assert_cmpuint(g_strv_length(names), ==, 4);
+	g_assert_cmpstr(names[0], ==, "Phase1");
+	g_assert_cmpstr(names[1], ==, "Phase2");
+	/* Leading zeros carry no value. */
+	g_assert_cmpstr(names[2], ==, "Phase007");
+	g_assert_cmpstr(names[3], ==, "Phase10");
+}
+
+/* Sorting by a column the table does not have leaves the rows alone rather
+ * than failing, so a caller need not re-check its own column list. */
+static void
+test_table_sort_ignores_a_missing_column(void)
+{
+	g_autoptr(WowamTable) table = NULL;
+	g_autofree gchar *output = NULL;
+	g_auto(GStrv) lines = NULL;
+
+	table = wowam_table_new();
+	wowam_table_column(table, "ADDON", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
+	wowam_table_row(table, "zebra", NULL);
+	wowam_table_row(table, "apple", NULL);
+
+	wowam_table_sort(table, 7);
+
+	output = capture(print_table, table);
+	lines = g_strsplit(output, "\n", -1);
+
+	g_assert_cmpstr(lines[1], ==, "zebra");
+	g_assert_cmpstr(lines[2], ==, "apple");
+}
+
 /* A piped table is tab separated with no indent, so cut(1) works on it. */
 static void
 test_table_is_tab_separated(void)
@@ -357,6 +459,10 @@ main(
 	g_test_add_func("/table/tab-separated", test_table_is_tab_separated);
 	g_test_add_func("/table/no-truncation-when-piped",
 	                test_table_never_truncates_when_piped);
+	g_test_add_func("/table/sort", test_table_sorts_by_column);
+	g_test_add_func("/table/sort-numeric", test_table_sort_is_numeric);
+	g_test_add_func("/table/sort-out-of-range",
+	                test_table_sort_ignores_a_missing_column);
 	g_test_add_func("/table/empty", test_empty_table_prints_nothing);
 	g_test_add_func("/table/short-row", test_short_row_is_padded);
 	g_test_add_func("/table/field-count", test_piped_rows_keep_their_field_count);

@@ -399,6 +399,174 @@ wowam_table_row(
 	g_ptr_array_add(table->rows, row);
 }
 
+/* Compares two cells the way a reader expects a list of addon names to be
+ * ordered: case is ignored, and a run of digits counts as one number rather
+ * than as characters, so Phase2 comes before Phase10.
+ *
+ * The text between digit runs is compared with g_utf8_collate(), because
+ * addon names are not all ASCII and a byte comparison would order accented
+ * letters by their encoding. */
+static gint
+compare_naturally(
+    const gchar    *left,
+    const gchar    *right
+){
+	if (NULL == left) {
+		return (NULL == right) ? 0 : -1;
+	}
+
+	if (NULL == right) {
+		return 1;
+	}
+
+	while ('\0' != *left && '\0' != *right) {
+		if (g_ascii_isdigit(*left) && g_ascii_isdigit(*right)) {
+			const gchar *left_end = left;
+			const gchar *right_end = right;
+			gsize left_digits;
+			gsize right_digits;
+
+			/* Leading zeros carry no value, so skip them before measuring;
+			 * 007 and 7 are the same number. */
+			while ('0' == *left) {
+				left++;
+			}
+
+			while ('0' == *right) {
+				right++;
+			}
+
+			left_end = left;
+			right_end = right;
+
+			while (g_ascii_isdigit(*left_end)) {
+				left_end++;
+			}
+
+			while (g_ascii_isdigit(*right_end)) {
+				right_end++;
+			}
+
+			left_digits = (gsize)(left_end - left);
+			right_digits = (gsize)(right_end - right);
+
+			/* More digits means a larger number once zeros are gone. */
+			if (left_digits != right_digits) {
+				return (left_digits < right_digits) ? -1 : 1;
+			}
+
+			if (left_digits > 0) {
+				gint ordering = strncmp(left, right, left_digits);
+
+				if (0 != ordering) {
+					return ordering;
+				}
+			}
+
+			left = left_end;
+			right = right_end;
+			continue;
+		}
+
+		/* One non-digit run from each side, collated as text. */
+		{
+			const gchar *left_end = left;
+			const gchar *right_end = right;
+			g_autofree gchar *left_part = NULL;
+			g_autofree gchar *right_part = NULL;
+			g_autofree gchar *left_key = NULL;
+			g_autofree gchar *right_key = NULL;
+			gint ordering;
+
+			while ('\0' != *left_end && !g_ascii_isdigit(*left_end)) {
+				left_end++;
+			}
+
+			while ('\0' != *right_end && !g_ascii_isdigit(*right_end)) {
+				right_end++;
+			}
+
+			left_part = g_strndup(left, (gsize)(left_end - left));
+			right_part = g_strndup(right, (gsize)(right_end - right));
+			left_key = g_utf8_casefold(left_part, -1);
+			right_key = g_utf8_casefold(right_part, -1);
+
+			ordering = g_utf8_collate(left_key, right_key);
+			if (0 != ordering) {
+				return ordering;
+			}
+
+			left = left_end;
+			right = right_end;
+		}
+	}
+
+	if ('\0' == *left) {
+		return ('\0' == *right) ? 0 : -1;
+	}
+
+	return 1;
+}
+
+/* The column wowam_table_sort() was asked to order by, read by the
+ * comparator.  A single command prints one table at a time and never from
+ * more than one thread, so a file scoped value is enough and keeps the
+ * comparator usable with g_ptr_array_sort(). */
+static guint sort_column = 0;
+
+static gint
+compare_rows(
+    gconstpointer   left,
+    gconstpointer   right
+){
+	GPtrArray *left_row = *(GPtrArray * const *)left;
+	GPtrArray *right_row = *(GPtrArray * const *)right;
+	const gchar *left_cell = NULL;
+	const gchar *right_cell = NULL;
+	gint ordering;
+
+	if (sort_column < left_row->len) {
+		left_cell = g_ptr_array_index(left_row, sort_column);
+	}
+
+	if (sort_column < right_row->len) {
+		right_cell = g_ptr_array_index(right_row, sort_column);
+	}
+
+	ordering = compare_naturally(left_cell, right_cell);
+	if (0 != ordering) {
+		return ordering;
+	}
+
+	/* Two rows that read the same in that column still need a fixed order,
+	 * or the output changes between runs for no reason. */
+	return g_strcmp0(left_cell, right_cell);
+}
+
+/**
+ * wowam_table_sort:
+ * @table: the table
+ * @column: which declared column to order by
+ *
+ * Orders the rows by @column.  Out of range columns are ignored rather than
+ * treated as an error, so a caller does not have to re-check its own column
+ * list.
+ */
+void
+wowam_table_sort(
+    WowamTable     *table,
+    guint           column
+){
+	g_return_if_fail(table != NULL);
+
+	if (column >= table->columns->len) {
+		return;
+	}
+
+	sort_column = column;
+	g_ptr_array_sort(table->rows, compare_rows);
+}
+
 guint
 wowam_table_rows(
     WowamTable *table

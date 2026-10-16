@@ -136,6 +136,16 @@ wowam_table_row(
     ...
 ) G_GNUC_NULL_TERMINATED;
 
+/* Orders the rows by the text in @column, case insensitively, with runs of
+ * digits compared by value so Thing2 sorts before Thing10.  Call it once the
+ * rows are in; declaring it is not enough, because some tables carry a
+ * meaningful order of their own. */
+void
+wowam_table_sort(
+    WowamTable     *table,
+    guint           column
+);
+
 guint
 wowam_table_rows(
     WowamTable *table

@@ -282,6 +282,12 @@ Only the network stage overlaps. Extraction stays sequential and in the order gi
 
 A prefetch is speculative: an addon whose URL will not resolve is skipped there and handled by the sequential pass, which reports the real error. That also keeps one blocked addon from cancelling the downloads of everything else in the batch.
 
+** Ordering
+
+Addon listings - =list=, =outdated=, =adopt=, =search= and =flavors= - read in name order, case insensitively, with runs of digits compared by value so =Phase2= comes before =Phase10=. =search= still fetches the most popular projects, so the page is chosen by popularity; the rows within it are then ordered by name, which is what a result list gets scanned for.
+
+Two tables keep an order of their own: =fingerprint= follows the paths it was given, and =info= lists files newest first.
+
 * Options
 
 | Option | Meaning |
@@ -344,6 +350,12 @@ parallel: 4                          # archives to download at once
 #+end_src
 
 Precedence, highest first: command line option, environment variable, a key under =hosts.<host>=, then the top level key. =--host local= overrides a =host:= in the file, which is how you work on this machine without editing it.
+
+** When the configured host is this machine
+
+A configuration file is shared between machines, so the =host= it names is this machine about half the time. wowam notices and works on the filesystem directly rather than going out through ssh to reach itself, which would need a key and a listening sshd for no benefit. The comparison is case insensitive and matches short names against fully qualified ones, so =sd-zach=, =sd-zach.lan= and a fully qualified local hostname all recognise each other. A destination carrying a user or a port - =zach@box=, =box:2222= - is an explicit ssh request and is left alone.
+
+The name is still used to pick settings and state: on =sd-zach=, =hosts.sd-zach.wow_path= applies and the state file stays =hosts/sd-zach/_retail_.yaml=, so managing a machine remotely and running on it directly are one installation with one state file rather than two views that can drift.
 
 ** Per machine settings
 

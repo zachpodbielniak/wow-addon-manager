@@ -41,6 +41,10 @@ No command calls `exit`. Each returns `gboolean` and sets a `GError`; `main` pri
 
 Configuration is a flat key/value table, but `wowam_config_load()` flattens nested YAML into dotted keys, so `hosts: { sd-zach: { wow_path: X } }` is readable as `hosts.sd-zach.wow_path`. `resolve_host_setting()` prefers that over the global key, because a single `wow_path` can only be right for one machine. Resolution order throughout is option, environment, per-host key, global key.
 
+A `host` that names this machine is worked on locally rather than over ssh, but the name is kept in `app->host_alias` so its `hosts.<name>` config block and its state file path still apply — one installation keeps one state file whether it is reached remotely or directly.
+
+Addon listings are ordered with `wowam_table_sort()`, which is case-insensitive and compares digit runs by value. It is called explicitly per table rather than from `wowam_table_print()`, because `fingerprint` follows its argument order and `info` lists files newest first.
+
 Downloads of several archives overlap (`wowam_api_download_many()`, `--parallel`, default 4); extraction does not, because it writes into one AddOns directory and one state file. The prefetch is speculative and swallows its errors on purpose — the sequential pass re-resolves each item and raises the real one.
 
 ## Build
@@ -57,7 +61,7 @@ Zero warnings is a requirement, not a goal. `-Werror` is on; fix causes rather t
 
 ## Testing
 
-`make tests` runs five GTest binaries and a 199-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
+`make tests` runs five GTest binaries and a 209-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
 
 That integration suite predates the rewrite from Bash to C and passed unaltered afterwards. **Keep it that way** — it is the behavioural contract, and it is the reason the rewrite was safe. Tests must stay hermetic: no network, no real CurseForge, no touching `~/.config` or `~/.local/state`.
 

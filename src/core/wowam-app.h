@@ -64,6 +64,9 @@ struct _WowamApp {
 	WowamConfig *config;
 	gchar       *work_dir;
 	gchar       *host;          /* NULL for this machine */
+	/* The configured name when it turned out to be this machine, so its
+	 * hosts.<name> block still applies; NULL otherwise. */
+	gchar       *host_alias;
 	gchar       *wow_path;
 	WowamFlavor *flavor;
 	gint         type_id;
