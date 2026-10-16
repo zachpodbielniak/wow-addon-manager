@@ -30,7 +30,19 @@ The three unit binaries are clean including leaks. For the whole program, point 
 
 * The unit suites
 
-Four binaries, 51 GTest cases, all valgrind-clean.
+Five binaries, 59 GTest cases, all valgrind-clean.
+
+** tests/test-backup.c
+
+8 cases over =src/core/wowam-backup.c=: the extension-to-compression mapping
+including the extensions it refuses; the generated default name; compression
+detected from magic bytes, covering a gzip file misnamed =.tar= and a plain
+file misnamed =.tar.gz=; a full create-then-read round trip asserting the
+prefix layout, the manifest fields and a =Program Files (x86)= path surviving
+quoting; an archive with no state file leaving no stub behind, because an
+empty state file reads back as "nothing is managed"; four unsafe member
+shapes refused by the listing every caller goes through before writing; and
+rubbish rejected as not an archive.
 
 ** tests/test-format.c
 
@@ -73,7 +85,7 @@ The deflate path is not covered here; the integration suite's mock server produc
 
 * The integration suite
 
-=tests/test-wowam.sh= drives the real =build/release/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 136 assertions across 26 groups, covering both the local and the SSH code paths.
+=tests/test-wowam.sh= drives the real =build/release/wowam= against =tests/mock-curseforge.py= and a throwaway World of Warcraft tree. 176 assertions across 30 groups, covering both the local and the SSH code paths.
 
 It predates the rewrite from Bash to C and passed unaltered afterwards, apart from the four lines that used to invoke the separate fingerprint helper. That is the main evidence that the rewrite kept the same behaviour.
 
@@ -112,6 +124,10 @@ It predates the rewrite from Bash to C and passed unaltered afterwards, apart fr
 | ssh remove | Remove over ssh deletes the right folders through =trash= and leaves the others |
 | ssh isolation | The remote state path is under =hosts/=, differs from the local one, and only the remote file names the host |
 | ssh unreachable | A host that cannot be reached fails with "cannot reach" rather than a stack of errors |
+| backup | Writes the archive; the prefix layout and manifest are right; nothing sits outside the prefix; refuses to clobber an existing archive; refuses an unknown extension; names the file itself when not told; a dry run writes nothing |
+| restore | Dry run lists without writing; a real restore recreates a removed folder and leaves unrelated addons alone; a missing file fails; an archive with a =../= member is refused and nothing escapes; without a terminal or =--yes= it declines rather than assuming consent |
+| cross-flavor restore | A Retail archive restored into Classic Era warns but proceeds |
+| sync | Dry run writes nothing; a real sync copies folders through the ssh shim in both directions; identical source and destination is refused; a missing destination is refused |
 | API key | Missing key names the console; a key the server rejects produces the 403 message |
 | wow path | A nonexistent path fails and says which |
 | config file | =api_key=, =wow_path= and =flavor= are read from =config.yaml= |
@@ -178,6 +194,7 @@ The suite is hermetic, so some things can only be confirmed by hand. Against a r
 
 - =detect= found the Proton prefix, and =flavors= resolved both =_retail_= (=wow=) and =_classic_beta_= (=wow_classic_beta=) from =.flavor.info=.
 - =install=, =outdated=, =update=, =adopt= and =remove= were run end to end against that host with the mock API standing in for CurseForge, using a synthetic addon. Extraction into a path containing spaces and parentheses, the renamed-module cleanup on update, and deletion all behaved correctly, and the host was left with exactly the 140 folders it started with.
+- =backup= was run against the real installation over SSH: 140 folders, 12546 members, 109.3 MB of zstd in 8 seconds, with nothing outside the archive prefix. Restoring it into a temporary directory reproduced all 140 folders, and per-folder file counts matched the source exactly. The host was read only - its addon directory was untouched throughout.
 - Against the live =api.curseforge.com= with a real key: =search= returned results, =adopt= staged the installation's =.toc=, =.lua= and =.xml= files in one =tar= stream, computed 206 candidate fingerprints for 140 folders, and had CurseForge recognise 36 projects covering 49 folders. =list= and =outdated= on the resulting state then correctly reported ten addons with newer files.
 - The contributing-file-set rules were scored against that installation using the fingerprint endpoint as an oracle; the table is in [[file:fingerprinting.org][fingerprinting.org]].
 

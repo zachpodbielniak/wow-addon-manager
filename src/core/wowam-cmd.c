@@ -1703,6 +1703,448 @@ wowam_cmd_adopt(
 }
 
 /* --------------------------------------------------------------------------
+ * backup, restore and sync
+ * -------------------------------------------------------------------------- */
+
+/* Describes what is about to be archived. */
+static WowamBackupManifest *
+build_manifest(
+    const gchar    *host,
+    const gchar    *flavor,
+    const gchar    *flavor_directory,
+    gint            type_id,
+    const gchar    *wow_path,
+    guint           folders
+){
+	g_autoptr(GDateTime) now = NULL;
+	WowamBackupManifest *manifest;
+
+	now = g_date_time_new_now_utc();
+
+	manifest = g_new0(WowamBackupManifest, 1);
+	manifest->wowam_version = g_strdup(wowam_get_version_string());
+	manifest->created = g_date_time_format_iso8601(now);
+	manifest->host = g_strdup(host);
+	manifest->flavor = g_strdup(flavor);
+	manifest->flavor_directory = g_strdup(flavor_directory);
+	manifest->game_version_type_id = type_id;
+	manifest->wow_path = g_strdup(wow_path);
+	manifest->addon_folders = (gint)folders;
+	return manifest;
+}
+
+/* Writes an archive of one installation.  Shared by backup and by the first
+ * half of sync. */
+static gboolean
+archive_installation(
+    WowamFs        *fs,
+    const gchar    *host,
+    const gchar    *wow_path,
+    const WowamFlavor *flavor,
+    gint            type_id,
+    const gchar    *addons_dir,
+    const gchar    *state_path,
+    const gchar    *work_dir,
+    const gchar    *output,
+    gboolean        dry_run,
+    gboolean        internal,
+    GError        **error
+){
+	g_autoptr(GPtrArray) folders = NULL;
+	g_autoptr(WowamBackupManifest) manifest = NULL;
+	g_autofree gchar *pretty = NULL;
+
+	if (!wowam_fs_is_dir(fs, addons_dir)) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
+		            "no AddOns directory at %s%s%s", addons_dir,
+		            wowam_fs_is_remote(fs) ? " on " : "",
+		            wowam_fs_is_remote(fs) ? wowam_fs_host(fs) : "");
+		return FALSE;
+	}
+
+	folders = wowam_fs_list_directories(fs, addons_dir, NULL, error);
+	if (NULL == folders) {
+		return FALSE;
+	}
+
+	if (0 == folders->len) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
+		            "no addon folders in %s", addons_dir);
+		return FALSE;
+	}
+
+	manifest = build_manifest(host, flavor->key, flavor->directory, type_id,
+	                          wow_path, folders->len);
+
+	pretty = wowam_format_path(output);
+
+	/* sync's archive is a temporary file in the work directory; naming it
+	 * would be noise rather than information. */
+	if (!internal) {
+		wowam_print_line(WOWAM_STYLE_NAME, "%s", pretty);
+	}
+
+	wowam_print_field("  from", 10, "%s \xc2\xb7 %s",
+	                  (NULL != host) ? host : "local", flavor->directory);
+	wowam_print_field("  folders", 10, "%u", folders->len);
+
+	if (dry_run) {
+		if (internal) {
+			wowam_print_line(WOWAM_STYLE_DIM, "  would archive %u folder(s)",
+			                 folders->len);
+		} else {
+			wowam_print_line(WOWAM_STYLE_DIM, "  would write %s", pretty);
+		}
+
+		return TRUE;
+	}
+
+	if (!wowam_backup_create(fs, addons_dir, manifest, state_path, work_dir,
+	                         output, error)) {
+		return FALSE;
+	}
+
+	{
+		g_autoptr(GFile) file = g_file_new_for_path(output);
+		g_autoptr(GFileInfo) info = NULL;
+
+		info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE,
+		                         G_FILE_QUERY_INFO_NONE, NULL, NULL);
+
+		if (NULL != info) {
+			g_autofree gchar *size = NULL;
+
+			size = g_format_size((guint64)g_file_info_get_size(info));
+			wowam_print_field("  size", 10, "%s", size);
+		}
+	}
+
+	wowam_print_line(WOWAM_STYLE_GOOD, "  %s", internal ? "archived" : "written");
+	return TRUE;
+}
+
+gboolean
+wowam_cmd_backup(
+    WowamApp             *app,
+    const gchar * const  *arguments,
+    GError              **error
+){
+	g_autofree gchar *output = NULL;
+
+	if (NULL != arguments && NULL != arguments[0] && NULL != arguments[1]) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
+		            "backup takes at most one file name\n"
+		            "%s backup [FILE.tar.zst]", WOWAM_PROGRAM_NAME);
+		return FALSE;
+	}
+
+	if (!wowam_app_require_flavor(app, error)) {
+		return FALSE;
+	}
+
+	output = (NULL != arguments && NULL != arguments[0])
+		? g_strdup(arguments[0])
+		: wowam_backup_default_name(app->host, app->flavor->directory);
+
+	/* Refuse to clobber an existing archive: a backup that silently
+	 * overwrites the previous one is not a backup. */
+	if (!app->dry_run && g_file_test(output, G_FILE_TEST_EXISTS)) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
+		            "%s already exists; remove it or choose another name",
+		            output);
+		return FALSE;
+	}
+
+	return archive_installation(app->fs, app->host, app->wow_path, app->flavor,
+	                            app->type_id, app->addons_dir, app->state_path,
+	                            app->work_dir, output, app->dry_run, FALSE,
+	                            error);
+}
+
+/* Restores an archive into one installation.  Shared by restore and by the
+ * second half of sync. */
+static gboolean
+restore_archive(
+    WowamApp           *app,
+    WowamFs            *fs,
+    const gchar        *host,
+    const WowamFlavor  *flavor,
+    const gchar        *addons_dir,
+    const gchar        *state_path,
+    const gchar        *archive,
+    gboolean            internal,
+    GError            **error
+){
+	g_autoptr(WowamBackupManifest) manifest = NULL;
+	g_autoptr(GPtrArray) folders = NULL;
+	g_autoptr(GPtrArray) existing = NULL;
+	g_autofree gchar *pretty = NULL;
+	guint overwritten = 0;
+	guint i;
+
+	/* Reading the archive validates every member's path before a byte is
+	 * written anywhere. */
+	folders = wowam_backup_addon_folders(archive, error);
+	if (NULL == folders) {
+		return FALSE;
+	}
+
+	if (0 == folders->len) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_ARCHIVE,
+		            "%s contains no addon folders", archive);
+		return FALSE;
+	}
+
+	manifest = wowam_backup_read_manifest(archive, app->work_dir, error);
+	if (NULL == manifest) {
+		return FALSE;
+	}
+
+	pretty = wowam_format_path(archive);
+
+	/* For sync the archive is ours and seconds old, so its name and
+	 * timestamp say nothing the caller does not already know. */
+	if (!internal) {
+		wowam_print_line(WOWAM_STYLE_NAME, "%s", pretty);
+		wowam_print_field("  from", 10, "%s \xc2\xb7 %s",
+		                  (NULL != manifest->host) ? manifest->host : "?",
+		                  (NULL != manifest->flavor_directory)
+		                  	? manifest->flavor_directory : "?");
+		wowam_print_field("  created", 10, "%s",
+		                  (NULL != manifest->created) ? manifest->created : "?");
+	}
+
+	wowam_print_field("  into", 10, "%s \xc2\xb7 %s",
+	                  (NULL != host) ? host : "local", flavor->directory);
+
+	/* A Retail backup restored over Classic Era would install addons for the
+	 * wrong client.  Warn loudly; the caller still has to confirm. */
+	if (NULL != manifest->flavor && 0 != g_strcmp0(manifest->flavor, flavor->key)) {
+		wowam_warn("archive is for flavor '%s' but the target is '%s'",
+		           manifest->flavor, flavor->key);
+	}
+
+	existing = wowam_fs_list_directories(fs, addons_dir, NULL, NULL);
+	for (i = 0; i < folders->len; i++) {
+		const gchar *folder = g_ptr_array_index(folders, i);
+		guint j;
+
+		for (j = 0; NULL != existing && j < existing->len; j++) {
+			if (0 == g_strcmp0(folder, g_ptr_array_index(existing, j))) {
+				overwritten++;
+				break;
+			}
+		}
+	}
+
+	wowam_print_field("  folders", 10, "%u, of which %u already present",
+	                  folders->len, overwritten);
+
+	if (app->dry_run) {
+		for (i = 0; i < folders->len; i++) {
+			wowam_print_line(WOWAM_STYLE_DIM, "  would restore %s",
+			                 (const gchar *)g_ptr_array_index(folders, i));
+		}
+
+		wowam_print_line(WOWAM_STYLE_DIM, "  dry run: nothing was written");
+		return TRUE;
+	}
+
+	if (!wowam_confirm("  replace %u folder(s) in %s?", folders->len,
+	                   addons_dir)) {
+		wowam_print_line(WOWAM_STYLE_WARN, "  cancelled");
+		return TRUE;
+	}
+
+	if (!wowam_fs_is_dir(fs, addons_dir)
+	    && !wowam_fs_make_directory(fs, addons_dir, error)) {
+		return FALSE;
+	}
+
+	/* Remove the archive's folders first so a file the backup no longer has
+	 * does not survive underneath it, matching what install does. */
+	for (i = 0; i < folders->len; i++) {
+		const gchar *folder = g_ptr_array_index(folders, i);
+		g_autofree gchar *target = NULL;
+
+		target = g_build_filename(addons_dir, folder, NULL);
+		if (!wowam_fs_exists(fs, target)) {
+			continue;
+		}
+
+		if (!wowam_fs_remove_tree(fs, target, error)) {
+			return FALSE;
+		}
+	}
+
+	if (!wowam_backup_extract_addons(fs, archive, addons_dir, error)) {
+		return FALSE;
+	}
+
+	wowam_print_line(WOWAM_STYLE_GOOD, "  restored %u folder(s)", folders->len);
+
+	/* The state travels with the archive, but an existing one is not
+	 * replaced without being asked: the addons are on disk either way, and
+	 * adopt can reconcile. */
+	if (NULL != state_path) {
+		gboolean present = g_file_test(state_path, G_FILE_TEST_IS_REGULAR);
+
+		if (present && !app->assume_yes) {
+			wowam_print_line(WOWAM_STYLE_DIM,
+			                 "  kept the existing state file; --yes replaces it");
+		} else if (wowam_backup_extract_state(archive, state_path, error)) {
+			wowam_print_line(WOWAM_STYLE_GOOD, "  restored the state file");
+		} else if (NULL != error && NULL != *error) {
+			return FALSE;
+		} else {
+			wowam_print_line(WOWAM_STYLE_DIM,
+			                 "  archive carried no state file");
+		}
+	}
+
+	return TRUE;
+}
+
+gboolean
+wowam_cmd_restore(
+    WowamApp             *app,
+    const gchar * const  *arguments,
+    GError              **error
+){
+	if (NULL == arguments || NULL == arguments[0] || NULL != arguments[1]) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
+		            "restore needs exactly one archive\n"
+		            "%s restore FILE.tar.zst", WOWAM_PROGRAM_NAME);
+		return FALSE;
+	}
+
+	if (!g_file_test(arguments[0], G_FILE_TEST_IS_REGULAR)) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
+		            "not a file: %s", arguments[0]);
+		return FALSE;
+	}
+
+	if (!wowam_app_require_flavor(app, error)) {
+		return FALSE;
+	}
+
+	return restore_archive(app, app->fs, app->host, app->flavor,
+	                       app->addons_dir, app->state_path, arguments[0],
+	                       FALSE, error);
+}
+
+/* Which installation directory a sync side should use. */
+static const gchar *
+side_path(
+    WowamApp       *app,
+    const gchar    *host,
+    const gchar    *explicit_path
+){
+	const gchar *configured;
+
+	if (NULL != explicit_path && '\0' != explicit_path[0]) {
+		return explicit_path;
+	}
+
+	if (NULL == app->opt_wow_path || '\0' == app->opt_wow_path[0]) {
+		return NULL;
+	}
+
+	/* --wow-path names the configured host's installation, so it only
+	 * applies to the side that is that host. */
+	configured = (NULL != app->host) ? app->host : "local";
+	if (0 == g_strcmp0(host, configured)) {
+		return app->opt_wow_path;
+	}
+
+	return NULL;
+}
+
+gboolean
+wowam_cmd_sync(
+    WowamApp             *app,
+    const gchar * const  *arguments,
+    GError              **error
+){
+	g_autoptr(WowamSide) source = NULL;
+	g_autoptr(WowamSide) destination = NULL;
+	g_autofree gchar *archive = NULL;
+	const gchar *from;
+	const gchar *to;
+
+	(void)arguments;
+
+	if (NULL == app->opt_to || '\0' == app->opt_to[0]) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
+		            "sync needs a destination\n"
+		            "%s sync --from <host|local> --to <host|local>",
+		            WOWAM_PROGRAM_NAME);
+		return FALSE;
+	}
+
+	/* Without --from, the run's configured host is the source, which is the
+	 * reading the configuration already implies. */
+	if (!wowam_app_require_fs(app, error)) {
+		return FALSE;
+	}
+
+	from = (NULL != app->opt_from && '\0' != app->opt_from[0])
+		? app->opt_from
+		: ((NULL != app->host) ? app->host : "local");
+	to = app->opt_to;
+
+	if (0 == g_strcmp0(from, to)) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_USAGE,
+		            "sync source and destination are both '%s'", from);
+		return FALSE;
+	}
+
+	/* Each side takes its own --from-path/--to-path.  Failing that it
+	 * inherits --wow-path when it is the host the run was configured for,
+	 * and otherwise searches the usual layouts. */
+	source = wowam_side_open(app, from, side_path(app, from, app->opt_from_path),
+	                         app->opt_flavor, error);
+	if (NULL == source) {
+		return FALSE;
+	}
+
+	destination = wowam_side_open(app, to, side_path(app, to, app->opt_to_path),
+	                              app->opt_flavor, error);
+	if (NULL == destination) {
+		return FALSE;
+	}
+
+	wowam_print_line(WOWAM_STYLE_NAME, "%s \xe2\x86\x92 %s",
+	                 wowam_side_host_label(source),
+	                 wowam_side_host_label(destination));
+
+	/* Compressed, because for a remote source it crosses the network and for
+	 * a remote destination it crosses again. */
+	archive = g_build_filename(app->work_dir, "sync.tar.zst", NULL);
+
+	if (!archive_installation(source->fs, source->host, source->wow_path,
+	                          source->flavor, source->type_id,
+	                          source->addons_dir, source->state_path,
+	                          app->work_dir, archive, app->dry_run, TRUE,
+	                          error)) {
+		return FALSE;
+	}
+
+	if (app->dry_run) {
+		/* Nothing was archived, so there is nothing to describe restoring;
+		 * saying so beats reporting a restore that cannot have happened. */
+		wowam_print_line(WOWAM_STYLE_DIM,
+		                 "  dry run: would then restore into %s",
+		                 wowam_side_host_label(destination));
+		return TRUE;
+	}
+
+	return restore_archive(app, destination->fs, destination->host,
+	                       destination->flavor, destination->addons_dir,
+	                       destination->state_path, archive, TRUE, error);
+}
+
+/* --------------------------------------------------------------------------
  * fingerprint
  * -------------------------------------------------------------------------- */
 

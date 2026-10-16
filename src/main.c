@@ -34,6 +34,9 @@ static const Command commands[] = {
 	{ "search",      NULL,        wowam_cmd_search },
 	{ "info",        NULL,        wowam_cmd_info },
 	{ "install",     "add",       wowam_cmd_install },
+	{ "backup",      NULL,        wowam_cmd_backup },
+	{ "restore",     NULL,        wowam_cmd_restore },
+	{ "sync",        NULL,        wowam_cmd_sync },
 	{ "update",      "upgrade",   wowam_cmd_update },
 	{ "outdated",    NULL,        wowam_cmd_outdated },
 	{ "list",        "ls",        wowam_cmd_list },
@@ -57,6 +60,14 @@ static GOptionEntry entries[] = {
 	  "World of Warcraft installation directory", "DIR" },
 	{ "flavor", 'f', 0, G_OPTION_ARG_STRING, &application.opt_flavor,
 	  "Flavor to act on (key or _directory_ name)", "NAME" },
+	{ "from", 0, 0, G_OPTION_ARG_STRING, &application.opt_from,
+	  "sync: source host, or 'local' (default: the configured host)", "DEST" },
+	{ "to", 0, 0, G_OPTION_ARG_STRING, &application.opt_to,
+	  "sync: destination host, or 'local'", "DEST" },
+	{ "from-path", 0, 0, G_OPTION_ARG_FILENAME, &application.opt_from_path,
+	  "sync: installation directory on the source", "DIR" },
+	{ "to-path", 0, 0, G_OPTION_ARG_FILENAME, &application.opt_to_path,
+	  "sync: installation directory on the destination", "DIR" },
 	{ "type-id", 't', 0, G_OPTION_ARG_INT, &application.opt_type_id,
 	  "Override the gameVersionTypeId for the flavor", "N" },
 	{ "page-size", 's', 0, G_OPTION_ARG_INT, &application.opt_page_size,
@@ -112,6 +123,9 @@ build_description(void)
 		"  list                       List addons %s manages for the flavor\n"
 		"  remove <addon>...          Delete addon folders and forget them\n"
 		"  adopt                      Fingerprint unmanaged folders and claim matches\n"
+		"  backup [FILE]              Write a tar of the flavor's addons and state\n"
+		"  restore FILE               Restore addons from a backup archive\n"
+		"  sync --to DEST             Copy one flavor's addons to another machine\n"
 		"  fingerprint <path>...      Print CurseForge fingerprints\n"
 		"\n"
 		"Environment:\n"
@@ -162,6 +176,15 @@ build_description(void)
 		"  %s --host mob-zach detect\n"
 		"  %s --host mob-zach --flavor retail adopt\n"
 		"\n"
+		"  # Back up a flavor, then put it back\n"
+		"  %s backup\n"
+		"  %s backup addons.tar.gz\n"
+		"  %s restore addons.tar.gz\n"
+		"\n"
+		"  # Copy retail addons from the configured host to this machine\n"
+		"  %s --flavor retail sync --to local\n"
+		"  %s --flavor retail sync --from mob-zach --to other-box\n"
+		"\n"
 		"  # Fingerprint an installed addon the way CurseForge sees it\n"
 		"  %s fingerprint --addon '_retail_/Interface/AddOns/DBM-Core'\n",
 		WOWAM_PROGRAM_NAME, config_path, WOWAM_API_CONSOLE, WOWAM_PROGRAM_NAME,
@@ -169,7 +192,8 @@ build_description(void)
 		WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME,
 		WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME,
 		WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME,
-		WOWAM_PROGRAM_NAME);
+		WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME,
+		WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME, WOWAM_PROGRAM_NAME);
 }
 
 static void

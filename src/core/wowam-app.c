@@ -96,6 +96,10 @@ wowam_app_clear(
 	g_clear_pointer(&app->opt_host, g_free);
 	g_clear_pointer(&app->opt_wow_path, g_free);
 	g_clear_pointer(&app->opt_flavor, g_free);
+	g_clear_pointer(&app->opt_from, g_free);
+	g_clear_pointer(&app->opt_to, g_free);
+	g_clear_pointer(&app->opt_from_path, g_free);
+	g_clear_pointer(&app->opt_to_path, g_free);
 	g_clear_pointer(&app->fingerprint_extensions, g_free);
 	g_clear_pointer(&app->host, g_free);
 	g_clear_pointer(&app->wow_path, g_free);
@@ -377,4 +381,155 @@ wowam_app_host_label(
 	g_return_val_if_fail(app != NULL, "local");
 
 	return (NULL != app->host) ? app->host : "local";
+}
+
+/* --------------------------------------------------------------------------
+ * A second installation
+ * -------------------------------------------------------------------------- */
+
+/* Finds the installation directory on @fs, searching the usual layouts when
+ * @configured is NULL.  Shared by the run's own resolution and by
+ * wowam_side_open(), so the two cannot drift apart. */
+static gchar *
+find_installation(
+    WowamFs        *fs,
+    const gchar    *host,
+    const gchar    *configured,
+    GError        **error
+){
+	g_autoptr(GPtrArray) found = NULL;
+	g_autofree gchar *resolved = NULL;
+	gsize length;
+
+	if (NULL != configured && '\0' != configured[0]) {
+		resolved = g_strdup(configured);
+	} else {
+		found = wowam_fs_discover_installations(fs, error);
+		if (NULL == found) {
+			return NULL;
+		}
+
+		if (1 == found->len) {
+			resolved = g_strdup(g_ptr_array_index(found, 0));
+		} else if (found->len > 1) {
+			guint i;
+
+			g_printerr("several installations found%s%s:\n",
+			           (NULL != host) ? " on " : "",
+			           (NULL != host) ? host : "");
+
+			for (i = 0; i < found->len; i++) {
+				g_printerr("  %s\n",
+				           (const gchar *)g_ptr_array_index(found, i));
+			}
+
+			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_AMBIGUOUS,
+			            "pick one with --wow-path");
+			return NULL;
+		}
+	}
+
+	if (NULL == resolved) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
+		            "no World of Warcraft directory%s%s, and none found in "
+		            "the usual places", (NULL != host) ? " on " : "",
+		            (NULL != host) ? host : "");
+		return NULL;
+	}
+
+	/* Strip a trailing slash so later comparisons stay predictable. */
+	length = strlen(resolved);
+	while (length > 1 && '/' == resolved[length - 1]) {
+		resolved[length - 1] = '\0';
+		length--;
+	}
+
+	if (!wowam_fs_is_dir(fs, resolved)) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
+		            "not a directory%s%s: %s", (NULL != host) ? " on " : "",
+		            (NULL != host) ? host : "", resolved);
+		return NULL;
+	}
+
+	return g_steal_pointer(&resolved);
+}
+
+WowamSide *
+wowam_side_open(
+    WowamApp       *app,
+    const gchar    *host,
+    const gchar    *wow_path,
+    const gchar    *flavor,
+    GError        **error
+){
+	g_autoptr(WowamSide) side = NULL;
+
+	g_return_val_if_fail(app != NULL, NULL);
+
+	side = g_new0(WowamSide, 1);
+
+	/* "local" is how a command line names this machine explicitly. */
+	if (NULL != host && '\0' != host[0] && 0 != g_strcmp0(host, "local")) {
+		side->host = g_strdup(host);
+	}
+
+	side->fs = wowam_fs_new(side->host, app->work_dir, error);
+	if (NULL == side->fs) {
+		return NULL;
+	}
+
+	side->wow_path = find_installation(side->fs, side->host, wow_path, error);
+	if (NULL == side->wow_path) {
+		return NULL;
+	}
+
+	side->flavor = wowam_flavor_resolve(side->fs, side->wow_path, flavor, error);
+	if (NULL == side->flavor) {
+		return NULL;
+	}
+
+	side->type_id = (app->opt_type_id > 0)
+		? app->opt_type_id
+		: side->flavor->type_id;
+
+	if (side->type_id <= 0) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
+		            "no gameVersionTypeId known for flavor '%s'; pass --type-id",
+		            side->flavor->key);
+		return NULL;
+	}
+
+	side->addons_dir = g_build_filename(side->wow_path, side->flavor->directory,
+	                                    "Interface", "AddOns", NULL);
+	side->state_path = wowam_state_path_for(side->host, side->flavor->directory);
+
+	wowam_debug("side %s: %s (%s)", wowam_side_host_label(side),
+	            side->addons_dir, side->flavor->key);
+	return g_steal_pointer(&side);
+}
+
+void
+wowam_side_free(
+    WowamSide  *side
+){
+	if (NULL == side) {
+		return;
+	}
+
+	g_clear_pointer(&side->fs, wowam_fs_free);
+	g_clear_pointer(&side->flavor, wowam_flavor_free);
+	g_free(side->host);
+	g_free(side->wow_path);
+	g_free(side->addons_dir);
+	g_free(side->state_path);
+	g_free(side);
+}
+
+const gchar *
+wowam_side_host_label(
+    WowamSide  *side
+){
+	g_return_val_if_fail(side != NULL, "local");
+
+	return (NULL != side->host) ? side->host : "local";
 }

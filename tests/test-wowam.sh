@@ -624,6 +624,153 @@ test_undistributable_file () {
 	check 'no partial folder was left behind' dir_missing "${RETAIL_ADDONS}/NoDownload"
 }
 
+test_backup () {
+	local archive="${SANDBOX}/backup.tar.zst"
+
+	run_wowam --flavor retail backup "${archive}"
+	check 'backup exits zero' test "${LAST_STATUS}" -eq 0
+	check 'backup writes the archive' test -s "${archive}"
+	check 'backup reports the folder count' \
+		file_contains "${SANDBOX}/last-output.txt" 'folders'
+
+	# Everything lives under one prefix, which is what makes extraction
+	# checkable.
+	tar -tf "${archive}" > "${SANDBOX}/members.txt" 2>/dev/null
+	check 'archive carries a manifest' \
+		file_contains "${SANDBOX}/members.txt" 'wowam-backup/manifest.yaml'
+	check 'archive carries the state' \
+		file_contains "${SANDBOX}/members.txt" 'wowam-backup/state.yaml'
+	check 'archive carries the addons' \
+		file_contains "${SANDBOX}/members.txt" 'wowam-backup/AddOns/Details'
+	check 'archive has nothing outside the prefix' \
+		bash -c '! grep -qv "^wowam-backup" "'"${SANDBOX}"'/members.txt"'
+
+	tar -xOf "${archive}" wowam-backup/manifest.yaml > "${SANDBOX}/manifest.txt" 2>/dev/null
+	check 'manifest names the flavor' file_contains "${SANDBOX}/manifest.txt" 'flavor: retail'
+	check 'manifest names the host' file_contains "${SANDBOX}/manifest.txt" 'host: local'
+
+	# A backup that silently replaces the previous one is not a backup.
+	run_wowam --flavor retail backup "${archive}"
+	check 'backup refuses to clobber' test "${LAST_STATUS}" -ne 0
+	check 'clobber refusal says so' file_contains "${SANDBOX}/last-output.txt" 'already exists'
+
+	run_wowam --flavor retail backup "${SANDBOX}/backup.zip"
+	check 'backup refuses an unknown extension' test "${LAST_STATUS}" -ne 0
+
+	# With no name it picks one, and the name says what it holds.
+	( cd "${SANDBOX}" && wowam --flavor retail backup >/dev/null 2>&1 )
+	check 'backup names the file itself' \
+		bash -c 'ls "'"${SANDBOX}"'"/wowam-local-_retail_-*.tar.zst >/dev/null 2>&1'
+
+	run_wowam --flavor retail --dry-run backup "${SANDBOX}/dry.tar.gz"
+	check 'dry run backup writes nothing' test '!' -e "${SANDBOX}/dry.tar.gz"
+}
+
+test_restore () {
+	local archive="${SANDBOX}/backup.tar.zst"
+	local target="${WOW_DIR}/_retail_/Interface/AddOns"
+
+	# Something only the destination has, to prove restore leaves unrelated
+	# addons alone.
+	mkdir -p "${target}/Blizzard_TimeManager"
+	printf 'keep\n' > "${target}/Blizzard_TimeManager/keep.txt"
+
+	rm -rf "${target}/Details"
+
+	run_wowam --flavor retail --dry-run restore "${archive}"
+	check 'dry run restore exits zero' test "${LAST_STATUS}" -eq 0
+	check 'dry run restore lists folders' \
+		file_contains "${SANDBOX}/last-output.txt" 'would restore Details'
+	check 'dry run restore writes nothing' dir_missing "${target}/Details"
+
+	run_wowam --flavor retail --yes restore "${archive}"
+	check 'restore exits zero' test "${LAST_STATUS}" -eq 0
+	check 'restore recreates the folder' dir_exists "${target}/Details"
+	check 'restore leaves other addons alone' \
+		test -f "${target}/Blizzard_TimeManager/keep.txt"
+
+	run_wowam --flavor retail restore "${SANDBOX}/nonexistent.tar"
+	check 'restore of a missing file fails' test "${LAST_STATUS}" -ne 0
+
+	# A tar whose members sit outside the prefix must be refused outright.
+	mkdir -p "${SANDBOX}/evil"
+	printf 'nope\n' > "${SANDBOX}/evil/payload"
+	tar -cf "${SANDBOX}/evil.tar" -C "${SANDBOX}/evil" \
+		--transform='s,^payload,../escaped.lua,' payload 2>/dev/null
+	run_wowam --flavor retail --yes restore "${SANDBOX}/evil.tar"
+	check 'restore refuses an unsafe archive' test "${LAST_STATUS}" -ne 0
+	check 'unsafe refusal says so' file_contains "${SANDBOX}/last-output.txt" 'unsafe path'
+	check 'nothing escaped the sandbox' test '!' -e "${SANDBOX}/escaped.lua"
+
+	# Without a terminal there is nobody to answer, so an unconfirmed
+	# restore must decline rather than assume yes.
+	rm -rf "${target}/Details"
+	run_wowam --flavor retail restore "${archive}"
+	check 'unconfirmed restore declines' \
+		file_contains "${SANDBOX}/last-output.txt" 'cancelled'
+	check 'declined restore wrote nothing' dir_missing "${target}/Details"
+
+	run_wowam --flavor retail --yes restore "${archive}"
+	check 'restore after decline still works' dir_exists "${target}/Details"
+}
+
+test_restore_across_flavors () {
+	local archive="${SANDBOX}/backup.tar.zst"
+
+	# A retail backup restored into Classic Era would install addons for the
+	# wrong client; it is allowed but must say so.
+	run_wowam --flavor classic_era --yes restore "${archive}"
+	check 'cross-flavor restore warns' \
+		file_contains "${SANDBOX}/last-output.txt" 'archive is for flavor'
+	check 'cross-flavor restore still works' \
+		dir_exists "${ERA_ADDONS}/Details"
+
+	rm -rf "${ERA_ADDONS}/Details" "${ERA_ADDONS}/DBM-Core" "${ERA_ADDONS}/DBM-Raids"
+}
+
+test_sync () {
+	local other="${SANDBOX}/other"
+	local other_addons="${other}/_retail_/Interface/AddOns"
+
+	mkdir -p "${other_addons}"
+	printf 'Product Flavor!STRING:0\r\nwow\r\n' > "${other}/_retail_/.flavor.info"
+
+	export WOWAM_SSH="${SANDBOX}/bin/fake-ssh"
+
+	run_wowam --flavor retail --dry-run sync \
+		--from local --from-path "${WOW_DIR}" \
+		--to synchost --to-path "${other}"
+	check 'dry run sync exits zero' test "${LAST_STATUS}" -eq 0
+	check 'dry run sync names both ends' \
+		file_contains "${SANDBOX}/last-output.txt" 'local'
+	check 'dry run sync writes nothing' dir_missing "${other_addons}/Details"
+
+	run_wowam --flavor retail --yes sync \
+		--from local --from-path "${WOW_DIR}" \
+		--to synchost --to-path "${other}"
+	check 'sync exits zero' test "${LAST_STATUS}" -eq 0
+	check 'sync copies a folder' dir_exists "${other_addons}/Details"
+	check 'sync copies the toc' test -f "${other_addons}/Details/Details.toc"
+	check 'sync used ssh for the destination' file_contains "${SSH_LOG}" 'synchost ::'
+
+	# Two names for the same installation is a mistake worth catching.
+	run_wowam --flavor retail --yes sync --from local --to local
+	check 'sync refuses identical ends' test "${LAST_STATUS}" -ne 0
+
+	run_wowam --flavor retail --yes sync --from local --from-path "${WOW_DIR}"
+	check 'sync needs a destination' test "${LAST_STATUS}" -ne 0
+
+	# Back the other way, to prove the remote side can be the source too.
+	rm -rf "${RETAIL_ADDONS}/Details"
+	run_wowam --flavor retail --yes sync \
+		--from synchost --from-path "${other}" \
+		--to local --to-path "${WOW_DIR}"
+	check 'reverse sync exits zero' test "${LAST_STATUS}" -eq 0
+	check 'reverse sync restored the folder' dir_exists "${RETAIL_ADDONS}/Details"
+
+	unset WOWAM_SSH
+}
+
 test_auto_detection () {
 	local saved="${WOWAM_WOW_PATH}"
 
@@ -875,6 +1022,10 @@ main () {
 		test_adopt
 		test_fingerprint_helper
 		test_remove
+		test_backup
+		test_restore
+		test_restore_across_flavors
+		test_sync
 		test_auto_detection
 		test_flavor_info_product
 		test_ssh_flavors

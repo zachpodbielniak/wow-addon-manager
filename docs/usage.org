@@ -174,6 +174,71 @@ wowam --flavor retail adopt
 
 See [[file:fingerprinting.org][fingerprinting.org]] for what to do if it matches nothing.
 
+** backup
+
+Writes a tar of one flavor's addon folders plus its wowam state. With no file name it picks one, =wowam-<host>-<flavor>-<timestamp>.tar.zst=, in the current directory.
+
+Compression comes from the extension: =.tar=, =.tar.gz=/=.tgz=, =.tar.zst=/=.tzst=, =.tar.xz=/=.txz=, =.tar.bz2=/=.tbz2=. Anything else is refused rather than guessed at. The compressing happens on the machine that holds the addons, so for a remote installation only compressed bytes cross the network - and the tool it needs has to be installed over there, which wowam checks before it starts.
+
+It refuses to overwrite an existing archive. A backup that silently replaces the previous one is not a backup.
+
+#+begin_src sh
+wowam --flavor retail backup
+wowam --flavor retail backup ~/wow-retail.tar.zst
+wowam --flavor retail backup plain.tar          # no compression
+wowam --host mob-zach --flavor retail backup    # reads the host, writes here
+#+end_src
+
+Reading is all it does to the installation; nothing under =Interface/AddOns= is written or moved.
+
+*** What is in an archive
+
+#+begin_example
+wowam-backup/manifest.yaml    what this is a backup of
+wowam-backup/state.yaml       the wowam state, when there was one
+wowam-backup/AddOns/...       the addon folders
+#+end_example
+
+One top-level directory, which is what makes extraction checkable: every member has to live under it, so a single test rejects absolute paths, traversal and anything else that would land outside =Interface/AddOns=.
+
+The manifest records the wowam version, the time, the host, the flavor and its =gameVersionTypeId=, the installation path and the folder count. It is plain YAML, so =tar -xO backup.tar.zst wowam-backup/manifest.yaml= tells you what an archive is without restoring it.
+
+** restore
+
+Puts an archive's addon folders back. The compression is detected from the file's own bytes rather than its name, so a gzip archive called =.tar= still restores.
+
+Before writing anything it reads the archive, refuses it if any member sits outside the prefix, and reports what it found - where the backup came from, when, how many folders it holds and how many of those already exist in the target. Then it asks. =--yes= answers for you; with no terminal and no =--yes= it declines rather than assuming consent.
+
+The folders in the archive are removed before extraction, so a file the backup no longer contains does not survive underneath the restored copy. Folders *not* in the archive are untouched: restoring a backup of three addons into a directory of a hundred replaces three.
+
+#+begin_src sh
+wowam --flavor retail --dry-run restore wow-retail.tar.zst
+wowam --flavor retail --yes restore wow-retail.tar.zst
+#+end_src
+
+Restoring a Retail backup into Classic Era is allowed but warns, because the addons would be for the wrong client.
+
+The state file travels with the archive. If the target already has one it is kept and wowam says so, since the addons are on disk either way and =adopt= can reconcile; =--yes= replaces it.
+
+** sync
+
+Copies one flavor's addons from one machine to another. It is =backup= followed by =restore= with a temporary archive in between, so it has the same safety: paths validated, the destination's other addons untouched, and a confirmation before anything is written.
+
+=--to= is required. =--from= defaults to the configured host. Either may be =local=. Each side finds its own installation; =--from-path= and =--to-path= override that when a machine keeps WoW somewhere unusual, and plain =--wow-path= applies to whichever side is the configured host.
+
+#+begin_src sh
+# Pull the configured host's retail addons down to this machine
+wowam --flavor retail sync --to local
+
+# Between two named machines
+wowam --flavor retail sync --from mob-zach --to other-box
+
+# When one side is somewhere unusual
+wowam --flavor retail sync --to other-box --to-path '/mnt/games/World of Warcraft'
+#+end_src
+
+The archive is compressed and lives under =TMPDIR=; point that somewhere with room if a flavor is large.
+
 ** fingerprint
 
 Prints CurseForge fingerprints. A debugging aid, and what to reach for when investigating why an addon is not recognised.
@@ -198,6 +263,10 @@ Needs no API key. See [[file:fingerprinting.org][fingerprinting.org]].
 | =-f=, =--flavor NAME= | Flavor to act on, as a flavor key (=retail=) or a directory name (=_retail_=) |
 | =-t=, =--type-id N= | Override the =gameVersionTypeId= for the chosen flavor |
 | =-s=, =--page-size N= | Results per page for =search= (default 20) |
+| =--from DEST= | =sync=: source host, or =local= (default: the configured host) |
+| =--to DEST= | =sync=: destination host, or =local= |
+| =--from-path DIR= | =sync=: installation directory on the source |
+| =--to-path DIR= | =sync=: installation directory on the destination |
 | =-n=, =--dry-run= | Report what would change; download nothing, write nothing, delete nothing |
 | =-y=, =--yes= | Do not prompt before deleting folders |
 | =-q=, =--quiet= | Suppress progress output; errors still print |
@@ -289,4 +358,6 @@ Some projects do not permit API downloads of their files. =install= fails with a
 
 =adopt= also does not recognise everything. See [[file:fingerprinting.org][fingerprinting.org]] for the measured yield and why.
 
-Over SSH, deletions are only recoverable if =trash= is installed on the remote machine. =wowam= uses it when it is there and =rm -rf= when it is not.
+Over SSH, deletions are only recoverable if =trash= is installed on the remote machine. =wowam= uses it when it is there and =rm -rf= when it is not. That applies to =restore= and =sync= too, which remove the folders they are about to replace.
+
+=backup= and =sync= need =tar= on both machines, plus the compressor the chosen format uses. =make check-deps= reports the local side; the remote side is checked when the command runs.

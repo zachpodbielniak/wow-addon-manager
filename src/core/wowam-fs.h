@@ -139,6 +139,54 @@ wowam_fs_stage_addon_files(
     GError        **error
 );
 
+/* A path inside the scratch directory on the installation's machine, or NULL
+ * when it is this one.  Used to stage files where a remote command can see
+ * them; the directory is removed when the connection closes. */
+gchar *
+wowam_fs_remote_path(
+    WowamFs        *fs,
+    const gchar    *relative
+);
+
+/* TRUE when @command is on the PATH of the machine that owns the
+ * installation.  Used to report a missing compressor before starting work
+ * rather than halfway through. */
+gboolean
+wowam_fs_have_command(
+    WowamFs        *fs,
+    const gchar    *command
+);
+
+/* Copies a local file to @path on the installation's machine. */
+gboolean
+wowam_fs_write_file(
+    WowamFs        *fs,
+    const gchar    *local_source,
+    const gchar    *path,
+    GError        **error
+);
+
+/* Runs a command on the installation's machine and writes its standard
+ * output to a local file.  This is how an archive built on the far side
+ * lands here without a second copy. */
+gboolean
+wowam_fs_run_to_file(
+    WowamFs             *fs,
+    const gchar * const *argv,
+    const gchar         *local_destination,
+    GError             **error
+);
+
+/* Runs a command on the installation's machine with a local file on its
+ * standard input. */
+gboolean
+wowam_fs_run_from_file(
+    WowamFs             *fs,
+    const gchar * const *argv,
+    const gchar         *local_source,
+    GError             **error
+);
+
 /* Directories that look like World of Warcraft installations, in the layouts
  * Steam, Lutris and Wine produce.  Returns a GPtrArray of gchar *. */
 GPtrArray *

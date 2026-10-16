@@ -28,10 +28,12 @@ src/core/wowam-state.c    Configuration and per-flavor state, YAML in and out.
 src/core/wowam-flavor.c   The flavor tables, .flavor.info, and resolution.
 src/core/wowam-fs.c       Filesystem access, local or over ssh.
 src/core/wowam-zip.c      Addon archives: central directory, CRC, path checks.
+src/core/wowam-backup.c   Backup archives: manifest, compression, extraction.
 src/core/wowam-murmur2.c  Fingerprinting: the hash, the fold, the file sets.
 src/core/wowam-log.c      say / debug / warn / error / confirm.
 src/core/wowam-format.c   Aligned tables, styling, widths, abbreviation.
 
+tests/test-backup.c       Archive round trip, compression sniffing, prefix.
 tests/test-format.c       Piped output: tab separated and lossless.
 tests/test-murmur2.c      The hash, the fold, and the two file-set rules.
 tests/test-state.c        Config and state, including YAML round trips.
@@ -178,6 +180,35 @@ The file is YAML because it is the format to read by hand when something is wron
 ** The folder list comes from the archive
 
 CurseForge's =modules= array names an addon's folders, but the archive is what actually lands on disk. =install= records the archive's top-level directories, so uninstalling removes precisely what was installed, and an update whose module list changed cleans up after itself. =adopt= is the exception - it has no archive, so it uses =modules= intersected with what exists.
+
+** Two archive formats, for two different jobs
+
+=wowam-zip.c= reads what CurseForge publishes; =wowam-backup.c= writes and
+reads what wowam itself produces. They are separate because the inputs are:
+an addon zip is somebody else's file with an arbitrary layout, while a backup
+has exactly one top-level directory by construction, which is what lets one
+check reject every unsafe member.
+
+The backup side shells out to tar rather than linking a library. tar is on
+both machines already, it handles every compressor, and compression can
+therefore happen on the machine that holds the addons - so a remote backup
+sends compressed bytes, not raw ones. The one place that bites is reading:
+tar auto-detects compression from a seekable file but not from a pipe, and
+restore feeds it a pipe so that one code path serves a local and a remote
+destination. So wowam sniffs the magic bytes itself and passes the flag,
+which also means a gzip archive named =.tar= restores correctly.
+
+** sync is backup plus restore
+
+=sync= opens both installations as =WowamSide= values, archives the source
+into a temporary file and restores it to the destination. Writing it as a
+composition rather than a third transfer path means the path validation, the
+replace-before-extract behaviour and the confirmation are the same ones
+=restore= already has, and there is no second implementation to keep honest.
+
+A =WowamSide= owns its own connection, so =sync= has two open at once. Each
+=WowamFs= therefore gets a private subdirectory of the work directory for its
+control socket and staging, or the two would collide.
 
 ** Output is a presentation concern, decided once
 

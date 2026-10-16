@@ -35,6 +35,7 @@ LIB_SRCS := \
 	src/core/wowam-format.c \
 	src/core/wowam-fs.c \
 	src/core/wowam-zip.c \
+	src/core/wowam-backup.c \
 	src/core/wowam-murmur2.c \
 	src/core/wowam-flavor.c \
 	src/core/wowam-state.c \
@@ -52,6 +53,7 @@ LIB_HDRS := \
 	src/core/wowam-format.h \
 	src/core/wowam-fs.h \
 	src/core/wowam-zip.h \
+	src/core/wowam-backup.h \
 	src/core/wowam-murmur2.h \
 	src/core/wowam-flavor.h \
 	src/core/wowam-state.h \
@@ -66,6 +68,7 @@ MAIN_SRC := src/main.c
 # ── Test sources ─────────────────────────────────────────────────────
 
 TEST_SRCS := \
+	tests/test-backup.c \
 	tests/test-format.c \
 	tests/test-murmur2.c \
 	tests/test-state.c \

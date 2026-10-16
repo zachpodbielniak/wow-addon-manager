@@ -26,7 +26,7 @@
 
 struct _WowamFs {
 	gchar      *host;              /* NULL when local */
-	gchar      *work_dir;          /* local scratch */
+	gchar      *work_dir;          /* this connection's private scratch */
 	gchar      *remote_work_dir;   /* scratch on the host */
 	gchar      *ssh_program;
 	gchar      *control_path;
@@ -237,7 +237,29 @@ wowam_fs_new(
 	g_return_val_if_fail(work_dir != NULL, NULL);
 
 	fs = g_new0(WowamFs, 1);
-	fs->work_dir = g_strdup(work_dir);
+
+	/* A private subdirectory per connection, so that sync - which opens two
+	 * at once - cannot have them share a control socket or a staging path. */
+	{
+		g_autofree gchar *scope = NULL;
+		gchar *cursor;
+
+		scope = g_strdup((NULL != host && '\0' != host[0]) ? host : "local");
+		for (cursor = scope; '\0' != *cursor; cursor++) {
+			if (!g_ascii_isalnum(*cursor) && NULL == strchr("._@-", *cursor)) {
+				*cursor = '_';
+			}
+		}
+
+		fs->work_dir = g_build_filename(work_dir, scope, NULL);
+	}
+
+	if (0 != g_mkdir_with_parents(fs->work_dir, 0700)) {
+		g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+		            "could not create %s", fs->work_dir);
+		return NULL;
+	}
+
 	fs->has_trash = -1;
 
 	configured = g_getenv("WOWAM_SSH");
@@ -250,7 +272,7 @@ wowam_fs_new(
 	}
 
 	fs->host = g_strdup(host);
-	fs->control_path = g_build_filename(work_dir, "ssh.sock", NULL);
+	fs->control_path = g_build_filename(fs->work_dir, "ssh.sock", NULL);
 
 	/* One shared connection: adopt and install each make a handful of calls,
 	 * and a full handshake per call is the difference between a second and a
@@ -806,4 +828,181 @@ wowam_fs_discover_installations(
 	}
 
 	return split_lines(output);
+}
+
+gchar *
+wowam_fs_remote_path(
+    WowamFs        *fs,
+    const gchar    *relative
+){
+	g_return_val_if_fail(fs != NULL, NULL);
+	g_return_val_if_fail(relative != NULL, NULL);
+
+	if (NULL == fs->host || NULL == fs->remote_work_dir) {
+		return NULL;
+	}
+
+	return g_build_filename(fs->remote_work_dir, relative, NULL);
+}
+
+gboolean
+wowam_fs_have_command(
+    WowamFs        *fs,
+    const gchar    *command
+){
+	static const gchar *script = "command -v \"$1\" >/dev/null 2>&1\n";
+	const gchar *arguments[2];
+	gint status;
+
+	g_return_val_if_fail(fs != NULL, FALSE);
+	g_return_val_if_fail(command != NULL, FALSE);
+
+	arguments[0] = command;
+	arguments[1] = NULL;
+
+	status = -1;
+	if (!run_script(fs, script, arguments, NULL, NULL, &status, NULL)) {
+		return FALSE;
+	}
+
+	return 0 == status;
+}
+
+gboolean
+wowam_fs_write_file(
+    WowamFs        *fs,
+    const gchar    *local_source,
+    const gchar    *path,
+    GError        **error
+){
+	/* shellcheck-style note: expanded by the remote shell, not this one. */
+	static const gchar *script = "cat > \"$1\"\n";
+	const gchar *arguments[2];
+	gint status;
+
+	g_return_val_if_fail(fs != NULL, FALSE);
+	g_return_val_if_fail(local_source != NULL, FALSE);
+	g_return_val_if_fail(path != NULL, FALSE);
+
+	if (NULL == fs->host) {
+		g_autoptr(GFile) source = g_file_new_for_path(local_source);
+		g_autoptr(GFile) target = g_file_new_for_path(path);
+
+		return g_file_copy(source, target, G_FILE_COPY_OVERWRITE,
+		                   NULL, NULL, NULL, error);
+	}
+
+	arguments[0] = path;
+	arguments[1] = NULL;
+
+	status = -1;
+	if (!run_script(fs, script, arguments, local_source, NULL, &status, error)) {
+		return FALSE;
+	}
+
+	if (0 != status) {
+		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_REMOTE_COMMAND,
+		            "could not write %s on %s", path, fs->host);
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+/* Spawns a child with stdout redirected to a file.  Shared by the two
+ * streaming helpers below, which differ only in direction. */
+static gboolean
+spawn_redirected(
+    const gchar * const    *argv,
+    const gchar            *stdin_path,
+    const gchar            *stdout_path,
+    GError                **error
+){
+	g_autoptr(GSubprocessLauncher) launcher = NULL;
+	g_autoptr(GSubprocess) process = NULL;
+
+	launcher = g_subprocess_launcher_new(
+		wowam_log_is_verbose()
+			? G_SUBPROCESS_FLAGS_NONE
+			: G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+
+	g_subprocess_launcher_set_stdin_file_path(launcher,
+		(NULL != stdin_path) ? stdin_path : "/dev/null");
+
+	if (NULL != stdout_path) {
+		g_subprocess_launcher_set_stdout_file_path(launcher, stdout_path);
+	}
+
+	process = g_subprocess_launcher_spawnv(launcher, argv, error);
+	if (NULL == process) {
+		return FALSE;
+	}
+
+	return g_subprocess_wait_check(process, NULL, error);
+}
+
+/* Builds the full argument vector for one command, wrapping it in ssh when
+ * the installation is remote. */
+static GPtrArray *
+build_command(
+    WowamFs             *fs,
+    const gchar * const *argv,
+    gboolean             allow_stdin
+){
+	GPtrArray *full;
+	gsize i;
+
+	if (NULL == fs->host) {
+		full = g_ptr_array_new_with_free_func(g_free);
+
+		for (i = 0; NULL != argv[i]; i++) {
+			g_ptr_array_add(full, g_strdup(argv[i]));
+		}
+
+		g_ptr_array_add(full, NULL);
+		return full;
+	}
+
+	full = ssh_argv(fs, allow_stdin);
+	g_ptr_array_add(full, g_strdup("--"));
+	g_ptr_array_add(full, g_strdup(fs->host));
+	g_ptr_array_add(full, quote_argv(argv));
+	g_ptr_array_add(full, NULL);
+	return full;
+}
+
+gboolean
+wowam_fs_run_to_file(
+    WowamFs             *fs,
+    const gchar * const *argv,
+    const gchar         *local_destination,
+    GError             **error
+){
+	g_autoptr(GPtrArray) full = NULL;
+
+	g_return_val_if_fail(fs != NULL, FALSE);
+	g_return_val_if_fail(argv != NULL, FALSE);
+	g_return_val_if_fail(local_destination != NULL, FALSE);
+
+	full = build_command(fs, argv, FALSE);
+	return spawn_redirected((const gchar * const *)full->pdata, NULL,
+	                        local_destination, error);
+}
+
+gboolean
+wowam_fs_run_from_file(
+    WowamFs             *fs,
+    const gchar * const *argv,
+    const gchar         *local_source,
+    GError             **error
+){
+	g_autoptr(GPtrArray) full = NULL;
+
+	g_return_val_if_fail(fs != NULL, FALSE);
+	g_return_val_if_fail(argv != NULL, FALSE);
+	g_return_val_if_fail(local_source != NULL, FALSE);
+
+	full = build_command(fs, argv, TRUE);
+	return spawn_redirected((const gchar * const *)full->pdata, local_source,
+	                        NULL, error);
 }

@@ -94,6 +94,27 @@ wowam_cmd_adopt(
 );
 
 gboolean
+wowam_cmd_backup(
+    WowamApp             *app,
+    const gchar * const  *arguments,
+    GError              **error
+);
+
+gboolean
+wowam_cmd_restore(
+    WowamApp             *app,
+    const gchar * const  *arguments,
+    GError              **error
+);
+
+gboolean
+wowam_cmd_sync(
+    WowamApp             *app,
+    const gchar * const  *arguments,
+    GError              **error
+);
+
+gboolean
 wowam_cmd_fingerprint(
     WowamApp             *app,
     const gchar * const  *arguments,

@@ -28,6 +28,10 @@ struct _WowamApp {
 	gchar      *opt_host;
 	gchar      *opt_wow_path;
 	gchar      *opt_flavor;
+	gchar      *opt_from;       /* sync source */
+	gchar      *opt_to;         /* sync destination */
+	gchar      *opt_from_path;  /* sync source installation */
+	gchar      *opt_to_path;    /* sync destination installation */
 	gint        opt_type_id;
 	gint        opt_page_size;
 	gboolean    dry_run;
@@ -119,6 +123,47 @@ gboolean
 wowam_app_save_state(
     WowamApp   *app,
     GError    **error
+);
+
+/* --------------------------------------------------------------------------
+ * A second installation
+ * -------------------------------------------------------------------------- */
+
+/* One resolved installation, independent of the run's configured host, for
+ * commands that span two machines.  WowamApp resolves exactly one; sync needs
+ * both ends, so it opens these instead. */
+typedef struct {
+	WowamFs     *fs;
+	gchar       *host;          /* NULL for this machine */
+	gchar       *wow_path;
+	WowamFlavor *flavor;
+	gint         type_id;
+	gchar       *addons_dir;
+	gchar       *state_path;
+} WowamSide;
+
+/* Opens @host, finds its installation and resolves @flavor on it.  @host may
+ * be NULL or "local" for this machine.  @wow_path may be NULL to search the
+ * usual layouts. */
+WowamSide *
+wowam_side_open(
+    WowamApp       *app,
+    const gchar    *host,
+    const gchar    *wow_path,
+    const gchar    *flavor,
+    GError        **error
+);
+
+void
+wowam_side_free(
+    WowamSide  *side
+);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(WowamSide, wowam_side_free)
+
+const gchar *
+wowam_side_host_label(
+    WowamSide  *side
 );
 
 /* "mob-zach" or "local", for messages. */

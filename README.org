@@ -126,6 +126,13 @@ wowam --flavor retail update
 # Remove it again
 wowam --flavor retail --yes remove deadly-boss-mods
 
+# Archive a flavour, and put it back
+wowam --flavor retail backup
+wowam --flavor retail --yes restore wowam-local-_retail_-20261016T120000.tar.zst
+
+# Copy one flavour's addons between machines
+wowam --flavor retail sync --from mob-zach --to local
+
 # All of the above, against another machine
 wowam --host mob-zach flavors
 wowam --host mob-zach --flavor retail adopt
@@ -145,7 +152,7 @@ wowam --host mob-zach --flavor retail update
 
 * Status
 
-Working, and covered by 51 GTest cases across four unit suites plus 136 integration assertions that drive the real binary against a mock API. The local and the SSH paths are both exercised; search, install, update, adopt, outdated and remove have additionally been run against a real 140-addon installation over SSH, against the live CurseForge API. The unit suites and every command are valgrind-clean.
+Working, and covered by 59 GTest cases across five unit suites plus 176 integration assertions that drive the real binary against a mock API. The local and the SSH paths are both exercised; search, install, update, adopt, outdated and remove have additionally been run against a real 140-addon installation over SSH, against the live CurseForge API. The unit suites and every command are valgrind-clean.
 
 It was a Bash script with a C helper until 0.2.0, when it became one C program. The integration suite predates that change and passed unaltered afterwards, which is the evidence that the rewrite kept the same behaviour.
 

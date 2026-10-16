@@ -34,6 +34,7 @@
 #include "core/wowam-format.h"
 #include "core/wowam-fs.h"
 #include "core/wowam-zip.h"
+#include "core/wowam-backup.h"
 #include "core/wowam-murmur2.h"
 
 /* Core: domain and transport */
