@@ -20,7 +20,10 @@ include config.mk
 
 # Check dependencies before anything else, skipping targets that do not need
 # them so that `make help` works on a machine with nothing installed.
-SKIP_DEP_CHECK_TARGETS := install-deps print-deps help check-deps show-config clean clean-all
+# These have to work on a machine with nothing installed yet - which is
+# precisely when someone runs them - so they must not trip the check below.
+SKIP_DEP_CHECK_TARGETS := install-deps print-deps print-deps-fedora \
+	print-deps-arch help check-deps show-config clean clean-all
 ifeq ($(filter $(SKIP_DEP_CHECK_TARGETS),$(MAKECMDGOALS)),)
 $(foreach dep,$(DEPS_REQUIRED),$(call check_dep,$(dep)))
 endif
@@ -192,7 +195,10 @@ help:
 	@echo '  clean              - Remove artifacts for the current build type'
 	@echo '  clean-all          - Remove all build directories'
 	@echo '  check-deps         - Report dependency availability'
-	@echo '  print-deps         - Print the Fedora packages needed'
+	@echo '  print-deps         - Print the packages needed for this distribution'
+	@echo '  print-deps-fedora  - Print the Fedora package names'
+	@echo '  print-deps-arch    - Print the Arch package names'
+	@echo '  install-deps       - Install them (Fedora or Arch); YES=1 skips the prompt'
 	@echo '  show-config        - Print the resolved build configuration'
 	@echo ''
 	@echo 'Build options (set on the command line):'

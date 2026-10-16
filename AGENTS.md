@@ -59,6 +59,10 @@ make check-deps      what is actually installed
 
 Zero warnings is a requirement, not a goal. `-Werror` is on; fix causes rather than lowering flags.
 
+`print-deps` and `install-deps` cover Fedora and Arch, detected from `/etc/os-release` (`ID`, then `ID_LIKE`). `install-deps` prompts unless `YES=1`, and refuses on an ostree/bootc host because `/usr` is read-only there — the packages belong in the image build. Two traps if you edit those lists: an unbalanced `)` inside `$(shell ...)` closes the Make call, which is why the distro detection uses `grep` rather than `case`; and every `print-deps*` target must stay in `SKIP_DEP_CHECK_TARGETS`, or it fails on exactly the bare machine that needs it.
+
+Arch keeps headers and `.pc` files in the library package, so there is no `-devel` split; `glib2-devel` is the code generators and is *not* wanted. `go-yq`, not `yq` — on Arch `yq` is the jq wrapper and has no `strenv()`.
+
 ## Testing
 
 `make tests` runs five GTest binaries and a 209-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.

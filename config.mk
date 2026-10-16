@@ -205,7 +205,10 @@ show-config:
 	@echo "STATIC:         $(STATIC)"
 	@echo "BUILD_TESTS:    $(BUILD_TESTS)"
 
-# Report Fedora dependencies; installation belongs to the host/image workflow.
+# ── Distribution packages ────────────────────────────────────────────
+# One list per distribution, split by role so a reader can tell what is
+# needed to build from what is only needed to test.  The authority on whether
+# these are the right names is `make check-deps`, which asks pkg-config.
 FEDORA_DEPS_TOOLS := gcc make pkgconf-pkg-config
 FEDORA_DEPS_REQUIRED := \
 	glibc-devel \
@@ -214,13 +217,123 @@ FEDORA_DEPS_REQUIRED := \
 	json-glib-devel \
 	libyaml-devel \
 	zlib-ng-compat-devel
-FEDORA_DEPS_RUNTIME := glib-networking
-FEDORA_DEPS_TESTS := ShellCheck python3
+# openssh-clients and tar are only needed for --host, but they are small and
+# a dependency target that leaves a documented feature unusable is not much
+# of a dependency target.
+FEDORA_DEPS_RUNTIME := glib-networking openssh-clients tar
+# The integration suite shells out to these; it checks for them and refuses
+# to run without them.  Fedora's yq is mikefarah's Go implementation, which
+# is the one whose strenv() the suite uses - python3-yq is a different tool.
+FEDORA_DEPS_TESTS := ShellCheck python3 curl unzip yq
 
-.PHONY: print-deps install-deps
+# Arch ships headers and pkg-config files in the library package itself, so
+# there is no -devel split to chase.  Verified with `pacman -F`: glib-2.0.pc,
+# gio-2.0.pc and glib.h all come from glib2, not from glib2-devel - which on
+# Arch is the code generators (glib-compile-resources, gdbus-codegen) that
+# this build does not use.
+ARCH_DEPS_TOOLS := gcc make pkgconf
+ARCH_DEPS_REQUIRED := \
+	glib2 \
+	libsoup3 \
+	json-glib \
+	libyaml \
+	zlib
+ARCH_DEPS_RUNTIME := glib-networking openssh tar
+# go-yq, not yq: on Arch the package called yq is the jq wrapper, which has
+# no strenv() and cannot run the suite.
+ARCH_DEPS_TESTS := shellcheck python curl unzip go-yq
+
+FEDORA_DEPS_ALL := $(FEDORA_DEPS_TOOLS) $(FEDORA_DEPS_REQUIRED) \
+	$(FEDORA_DEPS_RUNTIME) $(FEDORA_DEPS_TESTS)
+ARCH_DEPS_ALL := $(ARCH_DEPS_TOOLS) $(ARCH_DEPS_REQUIRED) \
+	$(ARCH_DEPS_RUNTIME) $(ARCH_DEPS_TESTS)
+
+# The distribution family, from /etc/os-release: ID first, then ID_LIKE, so a
+# derivative is recognised by what it is based on.  Expands to "fedora",
+# "arch" or the empty string.
+#
+# Written with grep rather than a case statement because an unbalanced ')'
+# inside $(shell ...) closes the Make function call.
+DISTRO_FAMILY := $(shell \
+	. /etc/os-release 2>/dev/null; \
+	echo "$$ID $$ID_LIKE" \
+		| tr ' ' '\n' \
+		| grep -m1 -E '^(fedora|rhel|centos|arch|archlinux)$$' \
+		| sed -e 's/^rhel$$/fedora/' \
+		      -e 's/^centos$$/fedora/' \
+		      -e 's/^archlinux$$/arch/')
+
+# An ostree or bootc host has a read-only /usr, so a package manager cannot
+# install into it.  Inside a container it is writable again, which is what
+# distrobox and toolbox are for, so a container overrides the check.
+HOST_IS_IMMUTABLE := $(shell \
+	if [ -f /run/.containerenv ] || [ -f /run/.toolboxenv ]; then \
+		echo no; \
+	elif [ -f /run/ostree-booted ] || [ -d /ostree ]; then \
+		echo yes; \
+	else \
+		echo no; \
+	fi)
+
+.PHONY: print-deps print-deps-fedora print-deps-arch install-deps
+
+# DISTRO=arch overrides detection, so the other distribution's list can be
+# printed from either machine.
 print-deps:
-	@echo "$(FEDORA_DEPS_TOOLS) $(FEDORA_DEPS_REQUIRED) $(FEDORA_DEPS_RUNTIME) $(FEDORA_DEPS_TESTS)"
+ifeq ($(or $(DISTRO),$(DISTRO_FAMILY)),arch)
+	@echo "$(ARCH_DEPS_ALL)"
+else
+	@echo "$(FEDORA_DEPS_ALL)"
+endif
 
-# Backward-compatible reporting alias; never mutates the host.
-install-deps: print-deps
-	@echo "Add missing packages through the authorized image-build workflow."
+print-deps-fedora:
+	@echo "$(FEDORA_DEPS_ALL)"
+
+print-deps-arch:
+	@echo "$(ARCH_DEPS_ALL)"
+
+# Installs the packages for the detected distribution.  YES=1 skips the
+# prompt; DISTRO=fedora|arch overrides detection.
+install-deps:
+	@distro='$(or $(DISTRO),$(DISTRO_FAMILY))'; \
+	case "$$distro" in \
+		fedora) manager='dnf install'; packages='$(FEDORA_DEPS_ALL)' ;; \
+		arch) manager='pacman -S --needed'; packages='$(ARCH_DEPS_ALL)' ;; \
+		*) \
+			echo 'install-deps: unrecognised distribution.' >&2; \
+			echo 'Supported: fedora (dnf) and arch (pacman).' >&2; \
+			echo 'Override with: make install-deps DISTRO=fedora' >&2; \
+			echo >&2; \
+			echo 'Packages needed, for a package manager of your own:' >&2; \
+			echo "  fedora: $(FEDORA_DEPS_ALL)" >&2; \
+			echo "  arch:   $(ARCH_DEPS_ALL)" >&2; \
+			exit 1 ;; \
+	esac; \
+	if [ '$(HOST_IS_IMMUTABLE)' = 'yes' ]; then \
+		echo 'install-deps: this host has a read-only /usr (ostree or bootc),' >&2; \
+		echo 'so a package manager cannot install into it.  Either:' >&2; \
+		echo >&2; \
+		echo '  - add these to the image build, which survives upgrades:' >&2; \
+		echo "      $$packages" >&2; \
+		echo >&2; \
+		echo '  - or run this inside a container, where /usr is writable:' >&2; \
+		echo '      distrobox enter <box> -- make install-deps' >&2; \
+		echo >&2; \
+		echo 'FORCE=1 runs it anyway, for a transient overlay you have' >&2; \
+		echo 'already prepared with bootc usr-overlay.' >&2; \
+		[ '$(FORCE)' = '1' ] || exit 1; \
+	fi; \
+	privileged=''; \
+	if [ "$$(id -u)" -ne 0 ]; then \
+		privileged='sudo'; \
+	fi; \
+	echo "About to run: $$privileged $$manager $$packages"; \
+	if [ '$(YES)' != '1' ]; then \
+		printf 'Proceed? [y/N] '; \
+		read -r answer; \
+		case "$$answer" in \
+			[yY]*) ;; \
+			*) echo 'Nothing was installed.'; exit 1 ;; \
+		esac; \
+	fi; \
+	$$privileged $$manager $$packages

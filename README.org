@@ -22,37 +22,63 @@ The official client is an Electron shell around a .NET agent, and the agent has 
 
 * Requirements
 
-Build dependencies, as Fedora package names:
-
-#+begin_src text
-gcc
-make
-pkgconf-pkg-config
-glibc-devel
-glib2-devel
-libsoup3-devel
-json-glib-devel
-libyaml-devel
-zlib-ng-compat-devel
+#+begin_src sh
+make install-deps       # detects Fedora or Arch and installs the right set
+make print-deps         # just print them, for any other package manager
+make check-deps         # ask pkg-config what is actually present
 #+end_src
 
-Runtime:
+=install-deps= prompts before it runs anything; =YES=1= skips the prompt and =DISTRO=fedora|arch= overrides detection. On an ostree or bootc host it refuses and prints the package list instead, because =/usr= is read-only there and the packages belong in the image build - run it inside a container, or add them to the image.
+
+** Fedora
 
 #+begin_src text
-glib2
-libsoup3
-json-glib
-libyaml
-zlib-ng-compat
+# build
+gcc  make  pkgconf-pkg-config
+glibc-devel  glib2-devel  libsoup3-devel  json-glib-devel
+libyaml-devel  zlib-ng-compat-devel
+
+# runtime
+glib2  libsoup3  json-glib  libyaml  zlib-ng-compat
 glib-networking      # supplies GIO's TLS backend; without it https fails
 openssh-clients      # only for --host
 tar                  # only for --host
 trash-cli            # optional; makes deletions recoverable
+
+# tests
+ShellCheck  python3  curl  unzip  yq
 #+end_src
 
-Tests additionally want =ShellCheck= and =python3=.
+Fedora's =yq= is mikefarah's Go implementation, which is the one the suite needs; =python3-yq= is a different tool and will not do.
 
-=glib-networking= is easy to overlook: it is a separate package that provides the GIO TLS module, and without it every https request fails at the handshake rather than at link time.
+** Arch
+
+Arch ships headers and pkg-config files in the library package itself, so there is no =-devel= split to chase. Note that =glib2-devel= is *not* wanted: on Arch that package is the code generators (=glib-compile-resources=, =gdbus-codegen=), which this build does not use - =glib.h= and =glib-2.0.pc= both come from =glib2=.
+
+#+begin_src text
+# build
+gcc  make  pkgconf
+glib2  libsoup3  json-glib  libyaml  zlib
+
+# runtime
+glib-networking      # supplies GIO's TLS backend; without it https fails
+openssh              # only for --host
+tar                  # only for --host
+trash-cli            # optional; makes deletions recoverable
+
+# tests
+shellcheck  python  curl  unzip  go-yq
+#+end_src
+
+=base-devel= covers =gcc=, =make= and =pkgconf= if it is already installed.
+
+Note =go-yq=, not =yq=: on Arch the package called =yq= is the jq wrapper, which has no =strenv()= and cannot run the integration suite.
+
+This list is not guesswork - wowam builds warning-free on Arch with exactly these build packages, and all five unit suites pass there.
+
+** glib-networking
+
+Easy to overlook on either distribution: it is a separate package that provides the GIO TLS module, and without it every https request fails at the handshake rather than at link time - so the build succeeds and every command fails.
 
 For =--host=: =ssh= and =tar= here, and =unzip=, =find=, =tar= and a POSIX =sh= on the remote machine. No API key and nothing else is needed over there - downloads happen locally and only the archive is pushed across. Install =trash-cli= on the remote if you want its deletions to be recoverable too.
 
