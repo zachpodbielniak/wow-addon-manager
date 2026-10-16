@@ -8,6 +8,9 @@
 #include "wowam.h"
 
 #include <gio/gio.h>
+#include <glib/gstdio.h>
+
+#include <sys/stat.h>
 
 #include <string.h>
 
@@ -213,6 +216,21 @@ latest_file_id(
 
 	*out_file_id = best;
 	return TRUE;
+}
+
+/* TRUE when @path exists and holds something, which is how a prefetched
+ * archive is recognised. */
+static gboolean
+archive_is_present(
+    const gchar    *path
+){
+	GStatBuf info;
+
+	if (0 != g_stat(path, &info)) {
+		return FALSE;
+	}
+
+	return (S_ISREG(info.st_mode) && info.st_size > 0);
 }
 
 /* A download URL for a file, asking the dedicated endpoint when the file
@@ -456,7 +474,14 @@ install_file(
 	base = g_strdup_printf("%" G_GINT64_FORMAT ".zip", file_id);
 	archive = g_build_filename(app->work_dir, base, NULL);
 
-	if (!wowam_api_download(app->api, download_url, archive, error)) {
+	/* A concurrent prefetch may already have placed this archive here; the
+	 * work directory is created fresh per run, so anything present came
+	 * from this run and is the right file.  An item the prefetch failed on
+	 * leaves nothing behind and is fetched here, which is also where its
+	 * error gets reported properly. */
+	if (archive_is_present(archive)) {
+		wowam_debug("reusing prefetched %s", archive);
+	} else if (!wowam_api_download(app->api, download_url, archive, error)) {
 		return FALSE;
 	}
 
@@ -580,6 +605,25 @@ wowam_cmd_detect(
 	}
 
 	if (0 == found->len) {
+		/* Discovery looks in the usual places, and an installation that is
+		 * not in one of them is exactly why wow_path exists.  Reporting
+		 * "nothing found" while a perfectly good configured path is in
+		 * effect would be wrong, so resolve it and show that instead. */
+		if (wowam_app_require_wow_path(app, NULL)) {
+			if (wowam_format_is_terminal()) {
+				g_autofree gchar *pretty = wowam_format_path(app->wow_path);
+
+				wowam_print_line(WOWAM_STYLE_NAME, "%s", pretty);
+				wowam_print_line(WOWAM_STYLE_DIM,
+				                 "  not in a standard location; taken from "
+				                 "configuration");
+			} else {
+				g_print("%s\n", app->wow_path);
+			}
+
+			return TRUE;
+		}
+
 		wowam_warn("no World of Warcraft installation found%s%s in any of the usual places",
 		           (NULL != app->host) ? " on " : "",
 		           (NULL != app->host) ? app->host : "");
@@ -964,6 +1008,86 @@ wowam_cmd_info(
  * install
  * -------------------------------------------------------------------------- */
 
+/* Fetches several archives at once into the work directory, so that the
+ * sequential install that follows finds them already there.
+ *
+ * Only the network stage is overlapped.  Extraction stays sequential and in
+ * order, because it writes into one AddOns directory and one state file, and
+ * because a readable, deterministic transcript is worth more than the few
+ * seconds unpacking takes.
+ *
+ * Nothing here is fatal: an item whose URL cannot be resolved, or whose
+ * download fails, is simply left for the sequential pass, which reports the
+ * failure with the right message.  That also keeps one blocked addon from
+ * cancelling the downloads of the rest.
+ */
+static void
+prefetch_archives(
+    WowamApp       *app,
+    const gint64   *mod_ids,
+    const gint64   *file_ids,
+    gsize           count,
+    guint           concurrency
+){
+	g_autofree WowamDownload *items = NULL;
+	gsize wanted = 0;
+	gsize i;
+
+	if (count < 2 || concurrency < 2 || app->dry_run) {
+		return;
+	}
+
+	items = g_new0(WowamDownload, count);
+
+	for (i = 0; i < count; i++) {
+		g_autoptr(JsonNode) response = NULL;
+		g_autofree gchar *base = NULL;
+		JsonObject *file;
+
+		response = fetch_file(app, mod_ids[i], file_ids[i], NULL);
+		if (NULL == response) {
+			continue;
+		}
+
+		file = wowam_json_data_object(response);
+		if (NULL == file) {
+			continue;
+		}
+
+		/* Errors are discarded deliberately: this is a speculative fetch,
+		 * and the sequential pass will raise the real one. */
+		items[wanted].url = resolve_download_url(app, file, mod_ids[i],
+		                                         file_ids[i], NULL);
+		if (NULL == items[wanted].url) {
+			continue;
+		}
+
+		base = g_strdup_printf("%" G_GINT64_FORMAT ".zip", file_ids[i]);
+		items[wanted].destination = g_build_filename(app->work_dir, base, NULL);
+		wanted++;
+	}
+
+	if (wanted > 1) {
+		wowam_print_line(WOWAM_STYLE_DIM,
+		                 "downloading %" G_GSIZE_FORMAT " archive(s), %u at a time",
+		                 wanted, concurrency);
+
+		wowam_api_download_many(app->api, items, wanted, concurrency, NULL);
+	}
+
+	for (i = 0; i < wanted; i++) {
+		if (NULL != items[i].error) {
+			wowam_debug("prefetch of %s failed: %s", items[i].url,
+			            items[i].error->message);
+
+			/* A partial file must not be mistaken for a complete one. */
+			(void)g_unlink(items[i].destination);
+		}
+
+		wowam_download_clear(&items[i]);
+	}
+}
+
 gboolean
 wowam_cmd_install(
     WowamApp             *app,
@@ -983,6 +1107,46 @@ wowam_cmd_install(
 	    || !wowam_app_require_state(app, error)
 	    || !wowam_app_require_addons_dir(app, error)) {
 		return FALSE;
+	}
+
+	/* Resolve every name to its newest file first, so the archives can be
+	 * fetched together; a failure here is ignored, because the loop below
+	 * resolves the same names again and reports it properly. */
+	{
+		gsize requested = 0;
+		g_autofree gint64 *mod_ids = NULL;
+		g_autofree gint64 *file_ids = NULL;
+
+		while (NULL != arguments[requested]) {
+			requested++;
+		}
+
+		mod_ids = g_new0(gint64, requested);
+		file_ids = g_new0(gint64, requested);
+
+		for (i = 0; i < requested; i++) {
+			if (!resolve_mod_id(app, arguments[i], &mod_ids[i], NULL)
+			    || !latest_file_id(app, mod_ids[i], &file_ids[i], NULL)) {
+				mod_ids[i] = 0;
+				file_ids[i] = 0;
+			}
+		}
+
+		/* Drop the ones that did not resolve, keeping the arrays dense. */
+		{
+			gsize kept = 0;
+
+			for (i = 0; i < requested; i++) {
+				if (0 != file_ids[i]) {
+					mod_ids[kept] = mod_ids[i];
+					file_ids[kept] = file_ids[i];
+					kept++;
+				}
+			}
+
+			prefetch_archives(app, mod_ids, file_ids, kept,
+			                  wowam_app_parallel(app));
+		}
 	}
 
 	for (i = 0; NULL != arguments[i]; i++) {
@@ -1280,6 +1444,22 @@ wowam_cmd_update(
 	if (0 == updates->len) {
 		wowam_say("everything is up to date for %s", app->flavor->directory);
 		return TRUE;
+	}
+
+	/* Fetch the archives together before unpacking them one at a time. */
+	{
+		g_autofree gint64 *mod_ids = g_new0(gint64, updates->len);
+		g_autofree gint64 *file_ids = g_new0(gint64, updates->len);
+
+		for (i = 0; i < updates->len; i++) {
+			const PendingUpdate *pending = g_ptr_array_index(updates, i);
+
+			mod_ids[i] = pending->addon->mod_id;
+			file_ids[i] = pending->available;
+		}
+
+		prefetch_archives(app, mod_ids, file_ids, updates->len,
+		                  wowam_app_parallel(app));
 	}
 
 	for (i = 0; i < updates->len; i++) {

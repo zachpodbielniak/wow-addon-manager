@@ -1041,9 +1041,83 @@ test_config_file () {
 	run_wowam list
 	check 'config supplies path and flavor' test "${LAST_STATUS}" -eq 0
 
+	# A nested key under hosts.<host> beats the top level one, which is how
+	# two machines with different layouts share one configuration file.  The
+	# top level wow_path here is deliberately wrong.
+	cat > "${XDG_CONFIG_HOME}/wowam/config.yaml" <<-CONFIG
+	api_key: from-config
+	wow_path: /nonexistent/global
+	flavor: retail
+	hosts:
+	  local:
+	    wow_path: ${WOW_DIR}
+	CONFIG
+
+	run_wowam list
+	check 'a per-host wow_path wins over the global one' \
+		test "${LAST_STATUS}" -eq 0
+
+	# ...and the option still beats both.
+	run_wowam --wow-path "${WOW_DIR}" list
+	check 'the option still beats the config' test "${LAST_STATUS}" -eq 0
+
+	# Without the per-host entry the wrong global path is used, so this must
+	# fail rather than silently fall back to discovery.
+	cat > "${XDG_CONFIG_HOME}/wowam/config.yaml" <<-CONFIG
+	api_key: from-config
+	wow_path: /nonexistent/global
+	flavor: retail
+	CONFIG
+
+	run_wowam list
+	check 'a wrong global path is not silently ignored' \
+		test "${LAST_STATUS}" -ne 0
+
 	rm -f -- "${XDG_CONFIG_HOME}/wowam/config.yaml"
 	export WOWAM_WOW_PATH="${saved_path}"
 	export WOWAM_API_KEY="${saved_key}"
+}
+
+# Downloading several archives at once must produce exactly what downloading
+# them one at a time produces; only the network stage overlaps.
+test_parallel_downloads () {
+	local sequential="${SANDBOX}/parallel-one"
+	local concurrent="${SANDBOX}/parallel-many"
+	local flavor
+
+	for flavor in "${sequential}" "${concurrent}"; do
+		mkdir -p -- "${flavor}/_retail_/Interface/AddOns"
+		printf '!Flavor\nwow\n' > "${flavor}/_retail_/.flavor.info"
+	done
+
+	run_wowam --wow-path "${sequential}" --flavor retail --parallel 1 \
+		install details questie deadly-boss-mods
+	check 'sequential install exits zero' test "${LAST_STATUS}" -eq 0
+	check 'sequential install says nothing about batching' \
+		bash -c '! grep -qF "at a time" "'"${SANDBOX}/last-output.txt"'"'
+
+	run_wowam --wow-path "${concurrent}" --flavor retail --parallel 3 \
+		install details questie deadly-boss-mods
+	check 'parallel install exits zero' test "${LAST_STATUS}" -eq 0
+	check 'parallel install reports the batch' \
+		file_contains "${SANDBOX}/last-output.txt" '3 at a time'
+
+	check 'both installs produced the same folders' \
+		bash -c 'diff <(ls -1 "'"${sequential}"'/_retail_/Interface/AddOns") \
+		              <(ls -1 "'"${concurrent}"'/_retail_/Interface/AddOns")'
+
+	# 0 means the same as 1, not "unlimited".
+	run_wowam --wow-path "${concurrent}" --flavor retail --parallel 0 \
+		update
+	check 'parallel 0 is accepted' test "${LAST_STATUS}" -eq 0
+	check 'parallel 0 does not batch' \
+		bash -c '! grep -qF "at a time" "'"${SANDBOX}/last-output.txt"'"'
+
+	# A single addon has nothing to overlap, so it must not announce a batch.
+	run_wowam --wow-path "${sequential}" --flavor retail --parallel 4 \
+		install evil-addon
+	check 'one addon does not batch' \
+		bash -c '! grep -qF "at a time" "'"${SANDBOX}/last-output.txt"'"'
 }
 
 # --------------------------------------------------------------------------
@@ -1084,6 +1158,7 @@ main () {
 		test_rejected_api_key
 		test_missing_wow_path
 		test_config_file
+		test_parallel_downloads
 	)
 	local suite
 

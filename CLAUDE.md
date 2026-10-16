@@ -39,6 +39,10 @@ Failures wowam decides on use `WOWAM_ERROR` with a code from `WowamError`. Failu
 
 No command calls `exit`. Each returns `gboolean` and sets a `GError`; `main` prints it and returns a status. The work directory holds the SSH control socket, so teardown must always run.
 
+Configuration is a flat key/value table, but `wowam_config_load()` flattens nested YAML into dotted keys, so `hosts: { sd-zach: { wow_path: X } }` is readable as `hosts.sd-zach.wow_path`. `resolve_host_setting()` prefers that over the global key, because a single `wow_path` can only be right for one machine. Resolution order throughout is option, environment, per-host key, global key.
+
+Downloads of several archives overlap (`wowam_api_download_many()`, `--parallel`, default 4); extraction does not, because it writes into one AddOns directory and one state file. The prefetch is speculative and swallows its errors on purpose — the sequential pass re-resolves each item and raises the real one.
+
 ## Build
 
 ```
@@ -53,7 +57,7 @@ Zero warnings is a requirement, not a goal. `-Werror` is on; fix causes rather t
 
 ## Testing
 
-`make tests` runs five GTest binaries and a 188-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
+`make tests` runs five GTest binaries and a 199-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
 
 That integration suite predates the rewrite from Bash to C and passed unaltered afterwards. **Keep it that way** — it is the behavioural contract, and it is the reason the rewrite was safe. Tests must stay hermetic: no network, no real CurseForge, no touching `~/.config` or `~/.local/state`.
 

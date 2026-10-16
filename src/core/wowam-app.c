@@ -36,6 +36,34 @@ resolve_setting(
 	return wowam_config_get(app->config, key);
 }
 
+/* A setting scoped to the host being acted on, which beats the global one.
+ * The configuration file nests these:
+ *
+ *   hosts:
+ *     sd-zach:
+ *       wow_path: /home/zach/Games/blizzard/World of Warcraft
+ *
+ * and wowam_config_load() flattens that to "hosts.sd-zach.wow_path".  Only
+ * meaningful once a host is resolved, so callers pass it after
+ * wowam_app_require_host(). */
+static const gchar *
+resolve_host_setting(
+    WowamApp       *app,
+    const gchar    *key
+){
+	g_autofree gchar *scoped = NULL;
+
+	if (NULL == app->host) {
+		/* This machine.  A "local" block keeps the global keys free for
+		 * settings that are not per machine at all, such as the API key. */
+		scoped = g_strconcat("hosts.local.", key, NULL);
+	} else {
+		scoped = g_strconcat("hosts.", app->host, ".", key, NULL);
+	}
+
+	return wowam_config_get(app->config, scoped);
+}
+
 /**
  * wowam_app_allow_web_download:
  * @app: the application
@@ -71,6 +99,64 @@ wowam_app_allow_web_download(
 	return (0 == g_ascii_strcasecmp(value, "true")
 	        || 0 == g_ascii_strcasecmp(value, "yes")
 	        || 0 == g_strcmp0(value, "1"));
+}
+
+/**
+ * wowam_app_parallel:
+ * @app: the application
+ *
+ * How many archives to fetch at once.  0 and 1 both mean "one at a time",
+ * which skips the concurrent path entirely rather than running it with a
+ * limit of one.
+ *
+ * Returns: the concurrency limit, at least 1 and at most
+ *   %WOWAM_PARALLEL_MAX
+ */
+guint
+wowam_app_parallel(
+    WowamApp   *app
+){
+	const gchar *value;
+	gint64 parsed;
+
+	g_return_val_if_fail(app != NULL, WOWAM_PARALLEL_DEFAULT);
+
+	/* Negative is rejected by the option parser's own range check below;
+	 * -1 is the sentinel for "not given". */
+	if (app->opt_parallel >= 0) {
+		parsed = app->opt_parallel;
+	} else {
+		value = resolve_host_setting(app, "parallel");
+		if (NULL == value) {
+			value = resolve_setting(app, NULL, "WOWAM_PARALLEL", "parallel");
+		}
+
+		if (NULL == value || '\0' == value[0]) {
+			return WOWAM_PARALLEL_DEFAULT;
+		}
+
+		{
+			gchar *end = NULL;
+
+			parsed = g_ascii_strtoll(value, &end, 10);
+			if (NULL == end || '\0' != *end) {
+				wowam_warn("ignoring parallel=%s: not a number", value);
+				return WOWAM_PARALLEL_DEFAULT;
+			}
+		}
+	}
+
+	if (parsed <= 1) {
+		return 1;
+	}
+
+	if (parsed > WOWAM_PARALLEL_MAX) {
+		wowam_warn("clamping --parallel %" G_GINT64_FORMAT " to %d",
+		           parsed, WOWAM_PARALLEL_MAX);
+		return WOWAM_PARALLEL_MAX;
+	}
+
+	return (guint)parsed;
 }
 
 /**
@@ -250,6 +336,18 @@ wowam_app_require_wow_path(
 
 	configured = resolve_setting(app, app->opt_wow_path, "WOWAM_WOW_PATH",
 	                             "wow_path");
+
+	/* A path under hosts.<host> wins over the global wow_path, because the
+	 * global one can only ever be right for one machine.  The option and
+	 * the environment variable still come first. */
+	if ((NULL == app->opt_wow_path || '\0' == app->opt_wow_path[0])
+	    && NULL == g_getenv("WOWAM_WOW_PATH")) {
+		const gchar *scoped = resolve_host_setting(app, "wow_path");
+
+		if (NULL != scoped && '\0' != scoped[0]) {
+			configured = scoped;
+		}
+	}
 
 	if (NULL != configured && '\0' != configured[0]) {
 		app->wow_path = g_strdup(configured);

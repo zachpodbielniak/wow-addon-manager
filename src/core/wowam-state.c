@@ -114,6 +114,7 @@ wowam_config_load(
     GError        **error
 ){
 	g_autoptr(WowamConfig) config = NULL;
+	g_autoptr(GPtrArray) path_stack = NULL;
 	yaml_parser_t parser;
 	yaml_event_t event;
 	FILE *handle = NULL;
@@ -134,6 +135,13 @@ wowam_config_load(
 		return NULL;
 	}
 
+	/* The keys enclosing the current position, so that a nested mapping
+	 * flattens into a dotted key: hosts: { sd-zach: { wow_path: X } }
+	 * becomes "hosts.sd-zach.wow_path".  Keeping one flat table means
+	 * wowam_config_get() stays a single lookup and callers decide which
+	 * keys are hierarchical. */
+	path_stack = g_ptr_array_new_with_free_func(g_free);
+
 	while (!done) {
 		if (!yaml_parser_parse(&parser, &event)) {
 			g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_CONFIG_PARSE,
@@ -147,26 +155,55 @@ wowam_config_load(
 		 * a dozen members and only four matter here. */
 		if (YAML_MAPPING_START_EVENT == event.type) {
 			depth++;
+
+			/* The key this mapping hangs off becomes a path component. */
+			if (depth > 1 && NULL != pending) {
+				g_ptr_array_add(path_stack, g_steal_pointer(&pending));
+			}
+
+			want_value = FALSE;
 		} else if (YAML_MAPPING_END_EVENT == event.type) {
 			depth--;
+
+			if (path_stack->len > 0) {
+				g_ptr_array_remove_index(path_stack, path_stack->len - 1);
+			}
+
+			want_value = FALSE;
 		} else if (YAML_SCALAR_EVENT == event.type) {
-			/* Only the top level mapping holds configuration keys. */
-			if (1 == depth) {
-				if (want_value) {
-					if (NULL != pending) {
-						g_hash_table_insert(config->values,
-							g_steal_pointer(&pending),
-							g_strndup((const gchar *)event.data.scalar.value,
-							          event.data.scalar.length));
+			if (want_value) {
+				if (NULL != pending) {
+					g_autofree gchar *key = NULL;
+
+					if (0 == path_stack->len) {
+						key = g_steal_pointer(&pending);
+					} else {
+						g_autoptr(GString) joined = g_string_new(NULL);
+						guint i;
+
+						for (i = 0; i < path_stack->len; i++) {
+							g_string_append(joined,
+								g_ptr_array_index(path_stack, i));
+							g_string_append_c(joined, '.');
+						}
+
+						g_string_append(joined, pending);
+						g_clear_pointer(&pending, g_free);
+						key = g_strdup(joined->str);
 					}
 
-					want_value = FALSE;
-				} else {
-					g_free(pending);
-					pending = g_strndup((const gchar *)event.data.scalar.value,
-					                    event.data.scalar.length);
-					want_value = TRUE;
+					g_hash_table_insert(config->values,
+						g_steal_pointer(&key),
+						g_strndup((const gchar *)event.data.scalar.value,
+						          event.data.scalar.length));
 				}
+
+				want_value = FALSE;
+			} else {
+				g_free(pending);
+				pending = g_strndup((const gchar *)event.data.scalar.value,
+				                    event.data.scalar.length);
+				want_value = TRUE;
 			}
 		} else if (YAML_STREAM_END_EVENT == event.type) {
 			done = TRUE;

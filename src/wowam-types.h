@@ -26,6 +26,7 @@ G_BEGIN_DECLS
  * without the type system. */
 
 typedef struct _WowamApi        WowamApi;
+typedef struct _WowamDownload   WowamDownload;
 typedef struct _WowamApp        WowamApp;
 typedef struct _WowamConfig     WowamConfig;
 typedef struct _WowamFs         WowamFs;

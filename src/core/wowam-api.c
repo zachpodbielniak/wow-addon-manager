@@ -274,6 +274,259 @@ wowam_api_post(
 	return parse_body(bytes, error);
 }
 
+/* --------------------------------------------------------------------------
+ * Batch downloads
+ * -------------------------------------------------------------------------- */
+
+/* One in flight download, plus what the completion callbacks need to retire
+ * it and start the next one. */
+typedef struct {
+	WowamDownload  *item;
+	GInputStream   *input;
+	GOutputStream  *output;
+	SoupMessage    *message;
+} DownloadJob;
+
+/* Shared across one call to wowam_api_download_many(). */
+typedef struct {
+	SoupSession    *session;
+	WowamDownload  *items;
+	gsize           count;
+	gsize           next;        /* the next item to start */
+	guint           active;      /* requests in flight */
+	guint           concurrency;
+	GMainLoop      *loop;
+} DownloadBatch;
+
+static void start_next_download(DownloadBatch *batch);
+
+static void
+download_job_free(
+    DownloadJob    *job
+){
+	g_clear_object(&job->input);
+	g_clear_object(&job->output);
+	g_clear_object(&job->message);
+	g_free(job);
+}
+
+/* Retires one job: the batch is done when nothing is in flight and nothing
+ * is left to start. */
+static void
+finish_download(
+    DownloadBatch  *batch,
+    DownloadJob    *job
+){
+	download_job_free(job);
+
+	batch->active--;
+	start_next_download(batch);
+
+	if (0 == batch->active && batch->next >= batch->count) {
+		g_main_loop_quit(batch->loop);
+	}
+}
+
+static void
+on_splice_finished(
+    GObject        *source,
+    GAsyncResult   *result,
+    gpointer        user_data
+){
+	DownloadJob *job = user_data;
+	DownloadBatch *batch = g_object_get_data(source, "wowam-batch");
+	GError *local = NULL;
+
+	if (g_output_stream_splice_finish(G_OUTPUT_STREAM(source), result,
+	                                  &local) < 0) {
+		g_propagate_error(&job->item->error, local);
+	}
+
+	finish_download(batch, job);
+}
+
+static void
+on_send_finished(
+    GObject        *source,
+    GAsyncResult   *result,
+    gpointer        user_data
+){
+	DownloadJob *job = user_data;
+	DownloadBatch *batch = g_object_get_data(source, "wowam-batch");
+	g_autoptr(GFile) file = NULL;
+	GError *local = NULL;
+	guint status;
+
+	job->input = soup_session_send_finish(SOUP_SESSION(source), result, &local);
+	if (NULL == job->input) {
+		g_propagate_error(&job->item->error, local);
+		finish_download(batch, job);
+		return;
+	}
+
+	status = soup_message_get_status(job->message);
+	if (!SOUP_STATUS_IS_SUCCESSFUL(status)) {
+		g_set_error(&job->item->error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
+		            "download failed with HTTP %u: %s", status,
+		            job->item->url);
+		finish_download(batch, job);
+		return;
+	}
+
+	/* Opening the destination is a local syscall, so it stays synchronous;
+	 * only the network half needs to overlap with the other downloads. */
+	file = g_file_new_for_path(job->item->destination);
+	job->output = G_OUTPUT_STREAM(g_file_replace(file, NULL, FALSE,
+	                                             G_FILE_CREATE_NONE, NULL,
+	                                             &local));
+	if (NULL == job->output) {
+		g_propagate_error(&job->item->error, local);
+		finish_download(batch, job);
+		return;
+	}
+
+	g_object_set_data(G_OBJECT(job->output), "wowam-batch", batch);
+	g_output_stream_splice_async(job->output, job->input,
+	                             G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE
+	                             | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
+	                             G_PRIORITY_DEFAULT, NULL,
+	                             on_splice_finished, job);
+}
+
+/* Starts items until @concurrency are in flight or the list runs out. */
+static void
+start_next_download(
+    DownloadBatch  *batch
+){
+	while (batch->active < batch->concurrency && batch->next < batch->count) {
+		WowamDownload *item = &batch->items[batch->next];
+		DownloadJob *job;
+
+		batch->next++;
+
+		job = g_new0(DownloadJob, 1);
+		job->item = item;
+		job->message = soup_message_new(SOUP_METHOD_GET, item->url);
+
+		if (NULL == job->message) {
+			g_set_error(&item->error, WOWAM_ERROR, WOWAM_ERROR_API_REQUEST,
+			            "malformed download URL: %s", item->url);
+			download_job_free(job);
+			continue;
+		}
+
+		batch->active++;
+		wowam_debug("downloading %s", item->url);
+		soup_session_send_async(batch->session, job->message,
+		                        G_PRIORITY_DEFAULT, NULL,
+		                        on_send_finished, job);
+	}
+}
+
+/**
+ * wowam_download_clear:
+ * @download: the item to release
+ *
+ * Frees the strings and any error @download owns and zeroes them, leaving
+ * the struct itself alone.
+ */
+void
+wowam_download_clear(
+    WowamDownload  *download
+){
+	if (NULL == download) {
+		return;
+	}
+
+	g_clear_pointer(&download->url, g_free);
+	g_clear_pointer(&download->destination, g_free);
+	g_clear_error(&download->error);
+}
+
+/**
+ * wowam_api_download_many:
+ * @api: the API handle, for its user agent
+ * @downloads: (array length=count) (inout): the items to fetch
+ * @count: how many items
+ * @concurrency: how many to have in flight; 0 and 1 both mean one at a time
+ * @error: (nullable): return location for a #GError
+ *
+ * Fetches every item, overlapping up to @concurrency of them.  One session
+ * serves the whole batch so that connections to the same CDN host are
+ * reused, and its connection limits are raised to match @concurrency -
+ * libsoup's default of two per host would otherwise cap the batch below
+ * what was asked for.
+ *
+ * A failed item sets that item's #WowamDownload.error and does not disturb
+ * the others; callers inspect each item afterwards.
+ *
+ * Returns: %TRUE when the batch ran, %FALSE with @error set when it could
+ *   not be started at all
+ */
+gboolean
+wowam_api_download_many(
+    WowamApi       *api,
+    WowamDownload  *downloads,
+    gsize           count,
+    guint           concurrency,
+    GError        **error
+){
+	g_autoptr(SoupSession) session = NULL;
+	g_autoptr(GMainContext) context = NULL;
+	g_autoptr(GMainLoop) loop = NULL;
+	DownloadBatch batch;
+
+	g_return_val_if_fail(api != NULL, FALSE);
+	g_return_val_if_fail(downloads != NULL || count == 0, FALSE);
+
+	if (0 == count) {
+		return TRUE;
+	}
+
+	if (concurrency < 1) {
+		concurrency = 1;
+	}
+
+	/* A private context so the batch cannot be disturbed by, or disturb,
+	 * anything else attached to the default one. */
+	context = g_main_context_new();
+	g_main_context_push_thread_default(context);
+
+	/* A separate session, as in wowam_api_download(): downloads are larger,
+	 * want a longer timeout, and must not carry the API key to a CDN. */
+	session = soup_session_new_with_options(
+		"user-agent", api->user_agent,
+		"timeout", DOWNLOAD_TIMEOUT_SECONDS,
+		"max-conns", (guint)concurrency,
+		"max-conns-per-host", (guint)concurrency,
+		NULL);
+
+	loop = g_main_loop_new(context, FALSE);
+
+	batch.session = session;
+	batch.items = downloads;
+	batch.count = count;
+	batch.next = 0;
+	batch.active = 0;
+	batch.concurrency = concurrency;
+	batch.loop = loop;
+
+	g_object_set_data(G_OBJECT(session), "wowam-batch", &batch);
+
+	start_next_download(&batch);
+
+	/* Everything may have failed before reaching the loop - a malformed URL
+	 * never starts a request - in which case there is nothing to wait for. */
+	if (batch.active > 0) {
+		g_main_loop_run(loop);
+	}
+
+	g_main_context_pop_thread_default(context);
+
+	(void)error;
+	return TRUE;
+}
+
 gboolean
 wowam_api_download(
     WowamApi       *api,

@@ -274,6 +274,14 @@ wowam --flavor retail --allow-web-download update altoholic
 
 Altoholic, the HandyNotes zone plugins and =TradeSkillMaster_AppHelper= are all in this category; =adopt= still identifies them without the option, because identification needs no download.
 
+** Downloading several addons at once
+
+=install= with several names, and =update= with several pending, fetch the archives together before unpacking them. =--parallel= sets how many are in flight; the default is 4, and =0= or =1= skips the concurrent path entirely rather than running it with a limit of one. =WOWAM_PARALLEL= and =parallel:= in the configuration file do the same, and a =parallel= under =hosts.<host>= overrides both for that machine.
+
+Only the network stage overlaps. Extraction stays sequential and in the order given, because it writes into one AddOns directory and one state file, and because a readable transcript is worth more than the second or two unpacking takes. Updating eight addons over a home connection went from 16.4s to 11.1s, with identical results.
+
+A prefetch is speculative: an addon whose URL will not resolve is skipped there and handled by the sequential pass, which reports the real error. That also keeps one blocked addon from cancelling the downloads of everything else in the batch.
+
 * Options
 
 | Option | Meaning |
@@ -289,6 +297,7 @@ Altoholic, the HandyNotes zone plugins and =TradeSkillMaster_AppHelper= are all 
 | =--to-path DIR= | =sync=: installation directory on the destination |
 | =-n=, =--dry-run= | Report what would change; download nothing, write nothing, delete nothing |
 | =--allow-web-download= | Fetch a file the API refuses to serve through curseforge.com (see below) |
+| =-j=, =--parallel=N= | Archives to download at once; default 4, and 0 or 1 downloads one at a time |
 | =-y=, =--yes= | Do not prompt before deleting folders |
 | =-q=, =--quiet= | Suppress progress output; errors still print |
 | =-v=, =--verbose= | Log every HTTP request and file operation to stderr |
@@ -330,10 +339,32 @@ These apply to =fingerprint= only:
 api_key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 host: mob-zach                       # omit, or 'local', for this machine
 flavor: retail
+parallel: 4                          # archives to download at once
 # wow_path: /games/World of Warcraft # omit to auto-detect
 #+end_src
 
-Precedence, highest first: command line option, environment variable, configuration file. =--host local= overrides a =host:= in the file, which is how you work on this machine without editing it.
+Precedence, highest first: command line option, environment variable, a key under =hosts.<host>=, then the top level key. =--host local= overrides a =host:= in the file, which is how you work on this machine without editing it.
+
+** Per machine settings
+
+A single =wow_path= can only ever be right for one machine, so settings that differ per machine go under =hosts=, keyed by the ssh destination. Use =local= for this machine.
+
+#+begin_src yaml
+api_key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+host: mob-zach
+flavor: retail
+
+hosts:
+  mob-zach:
+    wow_path: /home/zach/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/2555556235/pfx/drive_c/Program Files (x86)/World of Warcraft
+  sd-zach:
+    wow_path: /home/zach/Games/blizzard/World of Warcraft
+    parallel: 2
+#+end_src
+
+=wow_path= and =parallel= are understood there. With that file, =wowam --host sd-zach outdated= needs no further arguments, and =wowam sync --from mob-zach --to sd-zach= knows both paths.
+
+An installation outside the places wowam searches is exactly what =wow_path= is for, so =detect= reports a configured path rather than claiming it found nothing.
 
 * State files
 

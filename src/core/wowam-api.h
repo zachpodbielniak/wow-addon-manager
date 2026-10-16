@@ -64,6 +64,37 @@ wowam_api_post(
     GError        **error
 );
 
+/* One item of a batch download.  @url and @destination are set by the
+ * caller; @error is set by wowam_api_download_many() when that item failed
+ * and is left %NULL when it succeeded. */
+struct _WowamDownload {
+	gchar      *url;
+	gchar      *destination;
+	GError     *error;
+};
+
+/* Frees what a #WowamDownload owns, without freeing the struct itself, so an
+ * array of them can be stack or block allocated. */
+void
+wowam_download_clear(
+    WowamDownload  *download
+);
+
+/* Fetches every item, at most @concurrency at a time; 0 and 1 both mean one
+ * at a time.  Per item failures are reported in each item's @error and do
+ * not stop the rest, because one addon whose author blocked API downloads
+ * must not cancel everything else in the batch.
+ *
+ * Returns %FALSE only when the batch could not be run at all. */
+gboolean
+wowam_api_download_many(
+    WowamApi       *api,
+    WowamDownload  *downloads,
+    gsize           count,
+    guint           concurrency,
+    GError        **error
+);
+
 /* Downloads a URL to a local path.  No API key is sent: file downloads come
  * from the CDN, not the API. */
 gboolean

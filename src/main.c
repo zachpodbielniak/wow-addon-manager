@@ -72,6 +72,9 @@ static GOptionEntry entries[] = {
 	  "Override the gameVersionTypeId for the flavor", "N" },
 	{ "page-size", 's', 0, G_OPTION_ARG_INT, &application.opt_page_size,
 	  "Results per page for search (default 20)", "N" },
+	{ "parallel", 'j', 0, G_OPTION_ARG_INT, &application.opt_parallel,
+	  "Archives to download at once (default 4; 0 or 1 downloads one at a time)",
+	  "N" },
 	{ "allow-web-download", 0, 0, G_OPTION_ARG_NONE,
 	  &application.opt_allow_web_download,
 	  "Fetch files the API refuses to serve through curseforge.com", NULL },
@@ -267,6 +270,10 @@ main(
 	 * LC_NUMERIC back to C: a decimal comma in a download count would be
 	 * wrong for anything parsing the piped output. */
 	(void)setlocale(LC_ALL, "");
+
+	/* Zero is a meaningful value for --parallel, so the struct's zeroed
+	 * state cannot stand in for "not given". */
+	application.opt_parallel = -1;
 	(void)setlocale(LC_NUMERIC, "C");
 
 	application.opt_page_size = DEFAULT_PAGE_SIZE;

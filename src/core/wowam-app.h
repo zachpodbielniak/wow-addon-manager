@@ -22,6 +22,14 @@
 
 G_BEGIN_DECLS
 
+/* Archives fetched at once when nothing says otherwise.  Four is enough to
+ * keep a connection busy through a CDN's per-connection throughput without
+ * looking like a scraper to CurseForge. */
+#define WOWAM_PARALLEL_DEFAULT  (4)
+
+/* An upper bound, so a typo cannot open hundreds of connections. */
+#define WOWAM_PARALLEL_MAX      (16)
+
 struct _WowamApp {
 	/* As given on the command line.  Empty strings mean "not given", so
 	 * that an option can override a configuration file entry. */
@@ -34,6 +42,8 @@ struct _WowamApp {
 	gchar      *opt_to_path;    /* sync destination installation */
 	gint        opt_type_id;
 	gint        opt_page_size;
+	/* -1 means "not given"; 0 and 1 both mean sequential. */
+	gint        opt_parallel;
 	gboolean    dry_run;
 	gboolean    assume_yes;
 	/* Opt in to fetching a file the Core API refuses to serve; see
@@ -98,6 +108,14 @@ wowam_app_allow_web_download(
  * test suite can point it at the mock; otherwise it is curseforge.com. */
 const gchar *
 wowam_app_web_base(
+    WowamApp   *app
+);
+
+/* How many archives to download at once; 1 means one at a time.  Settable
+ * with --parallel, WOWAM_PARALLEL, parallel in the config, or parallel under
+ * hosts.<host> in the config. */
+guint
+wowam_app_parallel(
     WowamApp   *app
 );
 
