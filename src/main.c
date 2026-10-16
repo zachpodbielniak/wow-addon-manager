@@ -7,6 +7,7 @@
 
 #include "wowam.h"
 
+#include <locale.h>
 #include <stdio.h>
 
 #define EXIT_OK             (0)
@@ -231,6 +232,13 @@ main(
 	const gchar *empty[] = { NULL };
 	const gchar * const *arguments;
 	gint status;
+
+	/* Adopt the user's locale so that character handling and the width
+	 * calculations behind the aligned output see real UTF-8, then pin
+	 * LC_NUMERIC back to C: a decimal comma in a download count would be
+	 * wrong for anything parsing the piped output. */
+	(void)setlocale(LC_ALL, "");
+	(void)setlocale(LC_NUMERIC, "C");
 
 	application.opt_page_size = DEFAULT_PAGE_SIZE;
 	application.fingerprint_seed = WOWAM_FINGERPRINT_SEED;

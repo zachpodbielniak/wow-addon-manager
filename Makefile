@@ -32,6 +32,7 @@ endif
 LIB_SRCS := \
 	src/wowam-types.c \
 	src/core/wowam-log.c \
+	src/core/wowam-format.c \
 	src/core/wowam-fs.c \
 	src/core/wowam-zip.c \
 	src/core/wowam-murmur2.c \
@@ -48,6 +49,7 @@ LIB_HDRS := \
 	src/wowam-types.h \
 	src/wowam-error.h \
 	src/core/wowam-log.h \
+	src/core/wowam-format.h \
 	src/core/wowam-fs.h \
 	src/core/wowam-zip.h \
 	src/core/wowam-murmur2.h \
@@ -64,6 +66,7 @@ MAIN_SRC := src/main.c
 # ── Test sources ─────────────────────────────────────────────────────
 
 TEST_SRCS := \
+	tests/test-format.c \
 	tests/test-murmur2.c \
 	tests/test-state.c \
 	tests/test-zip.c

@@ -44,6 +44,31 @@ Commands that name an addon accept any of:
 - a CurseForge slug, e.g. =deadly-boss-mods= (the last path element of its curseforge.com URL)
 - for commands that act on managed addons, the key under which it is stored, which is its slug
 
+* Output
+
+Output has two shapes, chosen by whether stdout is a terminal.
+
+On a terminal: columns are aligned and padded, over-long cells are shortened to fit the window, colour marks the parts worth scanning for, and blocks are indented. A path has the home directory replaced with =~= and, if it is still too long, its middle elided - both ends of a path identify it, the middle does not.
+
+Piped: every column is separated by a single tab, nothing is indented, nothing is coloured and *nothing is truncated*. So this works, and loses no data to the width of whatever window you happened to have open:
+
+#+begin_src sh
+wowam --flavor retail search weakauras | cut -f2
+wowam --flavor retail list | tail -n +2 | cut -f1 | sort
+#+end_src
+
+An empty trailing cell still emits its tab, so the field count is the same on every row and =cut= never shifts.
+
+Counts are abbreviated on a terminal and exact when piped: =35.1M= is for comparing at a glance, but a script wants the number. The decimal separator is always a point regardless of locale, so piped output stays parseable.
+
+| Variable | Effect |
+|----------+--------|
+| =NO_COLOR= | Set to anything to disable colour |
+| =WOWAM_COLOR= | =always= or =never= to override the terminal detection |
+| =COLUMNS= | Override the detected terminal width |
+
+=--quiet= suppresses progress and summary lines; the table a command was asked for still prints.
+
 * Commands
 
 ** detect
@@ -201,6 +226,9 @@ These apply to =fingerprint= only:
 | =WOWAM_WOW_PATH= | World of Warcraft installation root |
 | =WOWAM_API_BASE= | API base URL; exists for the test suite, leave it unset otherwise |
 | =WOWAM_SSH= | ssh program to run; exists for the test suite, leave it unset otherwise |
+| =NO_COLOR= | Disables colour when set to anything |
+| =WOWAM_COLOR= | =always= or =never=, overriding the terminal detection |
+| =COLUMNS= | Overrides the detected terminal width |
 | =XDG_CONFIG_HOME= | Configuration lives in =$XDG_CONFIG_HOME/wowam/config.yaml= |
 | =XDG_STATE_HOME= | State lives in =$XDG_STATE_HOME/wowam/= |
 

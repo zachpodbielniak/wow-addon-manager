@@ -30,7 +30,24 @@ The three unit binaries are clean including leaks. For the whole program, point 
 
 * The unit suites
 
-Three binaries, 39 GTest cases, all valgrind-clean.
+Four binaries, 51 GTest cases, all valgrind-clean.
+
+** tests/test-format.c
+
+12 cases over =src/core/wowam-format.c=, all asserting the piped shape, since
+that is what the integration suite captures and what a script consuming wowam
+sees: output is not a terminal, carries no escape sequences, is tab separated,
+and is never truncated no matter how long a value is. Also the field count
+staying constant when a trailing cell is empty, so =cut= does not shift; an
+empty table printing nothing rather than a lone header; a short row padding
+instead of reading past the caller's NULL; count abbreviation including the
+decimal point that =LC_NUMERIC= is pinned to C for; home directory
+replacement, including a path that merely starts with the same characters;
+and middle elision keeping both ends and never cutting a multibyte character
+in half.
+
+The terminal shape is checked by eye. What is pinned here is the invariant
+that matters: piping never mangles or drops a value.
 
 ** tests/test-murmur2.c
 

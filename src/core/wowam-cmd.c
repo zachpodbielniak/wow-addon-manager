@@ -11,6 +11,9 @@
 
 #include <string.h>
 
+/* Width the info command aligns its field names to. */
+#define FIELD_WIDTH     (9)
+
 /* Hash algorithm ids in a file record's hashes[] array. */
 #define HASH_ALGO_SHA1  (1)
 #define HASH_ALGO_MD5   (2)
@@ -346,7 +349,9 @@ remove_addon_folder(
 	}
 
 	if (app->dry_run) {
-		wowam_say("  would delete %s", target);
+		g_autofree gchar *pretty = wowam_format_path(target);
+
+		wowam_print_line(WOWAM_STYLE_DIM, "  would delete %s", pretty);
 		return TRUE;
 	}
 
@@ -417,14 +422,17 @@ install_file(
 		return FALSE;
 	}
 
-	wowam_say("  file %" G_GINT64_FORMAT " (%s)", file_id,
-	          (NULL != display_name && '\0' != display_name[0])
-	          	? display_name
-	          	: ((NULL != file_name) ? file_name : "unnamed"));
+	wowam_print_line(WOWAM_STYLE_DIM, "  file %" G_GINT64_FORMAT " \xc2\xb7 %s",
+	                 file_id,
+	                 (NULL != display_name && '\0' != display_name[0])
+	                 	? display_name
+	                 	: ((NULL != file_name) ? file_name : "unnamed"));
 
 	if (app->dry_run) {
-		wowam_say("  would download %s", download_url);
-		wowam_say("  would extract into %s", app->addons_dir);
+		g_autofree gchar *target = wowam_format_path(app->addons_dir);
+
+		wowam_print_line(WOWAM_STYLE_DIM, "  would download %s", download_url);
+		wowam_print_line(WOWAM_STYLE_DIM, "  would extract into %s", target);
 		return TRUE;
 	}
 
@@ -512,7 +520,7 @@ install_file(
 	}
 
 	joined = join_strings(folders);
-	wowam_say("  installed: %s", joined);
+	wowam_print_line(WOWAM_STYLE_GOOD, "  installed %s", joined);
 	return TRUE;
 }
 
@@ -541,7 +549,17 @@ wowam_cmd_detect(
 	}
 
 	for (i = 0; i < found->len; i++) {
-		g_print("%s\n", (const gchar *)g_ptr_array_index(found, i));
+		const gchar *candidate = g_ptr_array_index(found, i);
+
+		if (wowam_format_is_terminal()) {
+			g_autofree gchar *pretty = wowam_format_path(candidate);
+
+			wowam_print_line(WOWAM_STYLE_NAME, "%s", pretty);
+		} else {
+			/* Piped output stays the literal path, so it can be fed
+			 * straight back in as --wow-path. */
+			g_print("%s\n", candidate);
+		}
 	}
 
 	if (0 == found->len) {
@@ -564,6 +582,7 @@ wowam_cmd_flavors(
     GError              **error
 ){
 	g_autoptr(GPtrArray) flavors = NULL;
+	g_autoptr(WowamTable) table = NULL;
 	guint i;
 
 	(void)arguments;
@@ -572,17 +591,37 @@ wowam_cmd_flavors(
 		return FALSE;
 	}
 
-	wowam_say("host:  %s", wowam_app_host_label(app));
-	wowam_say("path:  %s", app->wow_path);
-	wowam_say("%s", "");
+	{
+		g_autofree gchar *shortened = NULL;
+		g_autofree gchar *pretty = NULL;
 
-	g_print("%-20s %-24s %-8s %-22s %s\n",
-	        "DIRECTORY", "FLAVOR", "TYPEID", "PRODUCT", "NOTE");
+		if (wowam_format_is_terminal()) {
+			/* "path:  " plus the indent, so the value gets what is left. */
+			shortened = wowam_format_path(app->wow_path);
+			pretty = wowam_format_elide(shortened, wowam_format_width() - 9);
+		} else {
+			pretty = g_strdup(app->wow_path);
+		}
+
+		/* Two spaces after the colon keep these aligned with each other. */
+		wowam_print_line(WOWAM_STYLE_PLAIN, "host:  %s",
+		                 wowam_app_host_label(app));
+		wowam_print_line(WOWAM_STYLE_PLAIN, "path:  %s", pretty);
+	}
+
+	wowam_print_rule();
 
 	flavors = wowam_flavor_detect(app->fs, app->wow_path, error);
 	if (NULL == flavors) {
 		return FALSE;
 	}
+
+	table = wowam_table_new();
+	wowam_table_column(table, "DIRECTORY", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
+	wowam_table_column(table, "FLAVOR", WOWAM_ALIGN_LEFT, WOWAM_STYLE_PLAIN, FALSE);
+	wowam_table_column(table, "TYPEID", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_ID, FALSE);
+	wowam_table_column(table, "PRODUCT", WOWAM_ALIGN_LEFT, WOWAM_STYLE_DIM, FALSE);
+	wowam_table_column(table, "NOTE", WOWAM_ALIGN_LEFT, WOWAM_STYLE_WARN, TRUE);
 
 	for (i = 0; i < flavors->len; i++) {
 		const WowamFlavor *flavor = g_ptr_array_index(flavors, i);
@@ -595,9 +634,8 @@ wowam_cmd_flavors(
 			: "-";
 
 		if (!flavor->known) {
-			g_print("%-20s %-24s %-8s %-22s %s\n",
-			        flavor->directory, "-", "-", product,
-			        "unrecognised directory");
+			wowam_table_row(table, flavor->directory, "-", "-", product,
+			                "unrecognised directory", NULL);
 			continue;
 		}
 
@@ -620,10 +658,11 @@ wowam_cmd_flavors(
 				           "verify with --type-id");
 		}
 
-		g_print("%-20s %-24s %-8s %-22s %s\n",
-		        flavor->directory, flavor->key, type_id, product,
-		        (NULL != note) ? note : "");
+		wowam_table_row(table, flavor->directory, flavor->key, type_id, product,
+		                (NULL != note) ? note : "", NULL);
 	}
+
+	wowam_table_print(table);
 
 	if (0 == flavors->len) {
 		wowam_warn("no flavor directories under %s", app->wow_path);
@@ -644,6 +683,7 @@ wowam_cmd_search(
 ){
 	g_autoptr(JsonNode) response = NULL;
 	g_autoptr(GPtrArray) query = NULL;
+	g_autoptr(WowamTable) table = NULL;
 	g_autofree gchar *needle = NULL;
 	JsonArray *data;
 	guint i;
@@ -696,7 +736,11 @@ wowam_cmd_search(
 		return TRUE;
 	}
 
-	g_print("%-9s %-34s %-12s %s\n", "ID", "SLUG", "DOWNLOADS", "NAME");
+	table = wowam_table_new();
+	wowam_table_column(table, "ID", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_ID, FALSE);
+	wowam_table_column(table, "SLUG", WOWAM_ALIGN_LEFT, WOWAM_STYLE_PLAIN, FALSE);
+	wowam_table_column(table, "DOWNLOADS", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_DIM, FALSE);
+	wowam_table_column(table, "NAME", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, TRUE);
 
 	for (i = 0; i < json_array_get_length(data); i++) {
 		JsonObject *mod = json_array_get_object_element(data, i);
@@ -704,17 +748,24 @@ wowam_cmd_search(
 		g_autofree gchar *downloads = NULL;
 
 		id = g_strdup_printf("%" G_GINT64_FORMAT, wowam_json_int(mod, "id"));
-		downloads = g_strdup_printf("%" G_GINT64_FORMAT,
-		                            wowam_json_int(mod, "downloadCount"));
 
-		g_print("%-9s %-34s %-12s %s\n", id,
-		        (NULL != wowam_json_string(mod, "slug"))
-		        	? wowam_json_string(mod, "slug") : "-",
-		        downloads,
-		        (NULL != wowam_json_string(mod, "name"))
-		        	? wowam_json_string(mod, "name") : "-");
+		/* Abbreviated on a terminal, exact when piped: a download count is
+		 * for comparing at a glance, but a script may want the number. */
+		downloads = wowam_format_is_terminal()
+			? wowam_format_count(wowam_json_int(mod, "downloadCount"))
+			: g_strdup_printf("%" G_GINT64_FORMAT,
+			                  wowam_json_int(mod, "downloadCount"));
+
+		wowam_table_row(table, id,
+		                (NULL != wowam_json_string(mod, "slug"))
+		                	? wowam_json_string(mod, "slug") : "-",
+		                downloads,
+		                (NULL != wowam_json_string(mod, "name"))
+		                	? wowam_json_string(mod, "name") : "-",
+		                NULL);
 	}
 
+	wowam_table_print(table);
 	return TRUE;
 }
 
@@ -725,6 +776,7 @@ wowam_cmd_info(
     GError              **error
 ){
 	g_autoptr(JsonNode) response = NULL;
+	g_autoptr(WowamTable) table = NULL;
 	JsonObject *data;
 	JsonArray *authors;
 	JsonArray *indexes;
@@ -780,46 +832,114 @@ wowam_cmd_info(
 		g_string_append(author_names, name);
 	}
 
-	g_print("id:          %" G_GINT64_FORMAT "\n", wowam_json_int(data, "id"));
-	g_print("name:        %s\n", wowam_json_string(data, "name"));
-	g_print("slug:        %s\n", wowam_json_string(data, "slug"));
-	g_print("summary:     %s\n",
-	        (NULL != wowam_json_string(data, "summary"))
-	        	? wowam_json_string(data, "summary") : "");
-	g_print("authors:     %s\n", author_names->str);
-	g_print("downloads:   %" G_GINT64_FORMAT "\n",
-	        wowam_json_int(data, "downloadCount"));
-
 	{
 		JsonObject *links = wowam_json_object(data, "links");
 		const gchar *website = wowam_json_string(links, "websiteUrl");
+		const gchar *summary = wowam_json_string(data, "summary");
+		g_autofree gchar *downloads = NULL;
+		g_autofree gchar *flavor = NULL;
 
-		g_print("url:         %s\n", (NULL != website) ? website : "");
+		downloads = wowam_format_count(wowam_json_int(data, "downloadCount"));
+		flavor = g_strdup_printf("%s (gameVersionTypeId %d)",
+		                         app->flavor->key, app->type_id);
+
+		wowam_print_field("name", FIELD_WIDTH, "%s",
+		                  wowam_json_string(data, "name"));
+		wowam_print_field("slug", FIELD_WIDTH, "%s",
+		                  wowam_json_string(data, "slug"));
+		wowam_print_field("id", FIELD_WIDTH, "%" G_GINT64_FORMAT,
+		                  wowam_json_int(data, "id"));
+		wowam_print_field("authors", FIELD_WIDTH, "%s", author_names->str);
+		wowam_print_field("downloads", FIELD_WIDTH, "%s", downloads);
+		wowam_print_field("flavor", FIELD_WIDTH, "%s", flavor);
+		wowam_print_field("url", FIELD_WIDTH, "%s",
+		                  (NULL != website) ? website : "");
+
+		if (NULL != summary && '\0' != summary[0]) {
+			wowam_print_field("summary", FIELD_WIDTH, "%s", summary);
+		}
 	}
 
-	g_print("flavor:      %s (gameVersionTypeId %d)\n",
-	        app->flavor->key, app->type_id);
-	g_print("files for this flavor:\n");
+	wowam_print_rule();
 
-	indexes = wowam_json_array(data, "latestFilesIndexes");
-	for (i = 0; NULL != indexes && i < json_array_get_length(indexes); i++) {
-		JsonObject *entry = json_array_get_object_element(indexes, i);
-		g_autofree gchar *file_id = NULL;
+	table = wowam_table_new();
+	wowam_table_column(table, "FILE", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_ID, FALSE);
+	wowam_table_column(table, "VERSION", WOWAM_ALIGN_LEFT, WOWAM_STYLE_PLAIN, FALSE);
+	wowam_table_column(table, "FILENAME", WOWAM_ALIGN_LEFT, WOWAM_STYLE_DIM, TRUE);
 
-		if (app->type_id != (gint)wowam_json_int(entry, "gameVersionTypeId")) {
-			continue;
+	/* latestFilesIndexes carries one entry per game version, so a file that
+	 * supports several appears several times.  Collapse them: the file is
+	 * what gets installed, and its versions belong on one line. */
+	{
+		g_autoptr(GHashTable) versions = NULL;
+		g_autoptr(GHashTable) filenames = NULL;
+		g_autoptr(GPtrArray) order = NULL;
+
+		versions = g_hash_table_new_full(g_int64_hash, g_int64_equal,
+		                                 g_free, g_free);
+		filenames = g_hash_table_new_full(g_int64_hash, g_int64_equal,
+		                                  g_free, g_free);
+		order = g_ptr_array_new_with_free_func(g_free);
+
+		indexes = wowam_json_array(data, "latestFilesIndexes");
+		for (i = 0; NULL != indexes && i < json_array_get_length(indexes); i++) {
+			JsonObject *entry = json_array_get_object_element(indexes, i);
+			const gchar *version;
+			const gchar *filename;
+			gchar *existing;
+			gint64 file_id;
+
+			if (app->type_id != (gint)wowam_json_int(entry, "gameVersionTypeId")) {
+				continue;
+			}
+
+			file_id = wowam_json_int(entry, "fileId");
+			version = wowam_json_string(entry, "gameVersion");
+			filename = wowam_json_string(entry, "filename");
+
+			existing = g_hash_table_lookup(versions, &file_id);
+			if (NULL == existing) {
+				gint64 *key = g_new(gint64, 1);
+
+				*key = file_id;
+				g_hash_table_insert(versions, key,
+				                    g_strdup((NULL != version) ? version : "-"));
+
+				key = g_new(gint64, 1);
+				*key = file_id;
+				g_hash_table_insert(filenames, key,
+				                    g_strdup((NULL != filename) ? filename : "-"));
+
+				g_ptr_array_add(order,
+				                g_strdup_printf("%" G_GINT64_FORMAT, file_id));
+			} else if (NULL != version) {
+				g_autofree gchar *joined = NULL;
+				gint64 *key = g_new(gint64, 1);
+
+				joined = g_strdup_printf("%s, %s", existing, version);
+				*key = file_id;
+				g_hash_table_insert(versions, key, g_steal_pointer(&joined));
+			}
 		}
 
-		file_id = g_strdup_printf("%" G_GINT64_FORMAT,
-		                          wowam_json_int(entry, "fileId"));
+		for (i = 0; i < order->len; i++) {
+			const gchar *text = g_ptr_array_index(order, i);
+			gint64 file_id = g_ascii_strtoll(text, NULL, 10);
 
-		g_print("  %-10s %-10s %s\n", file_id,
-		        (NULL != wowam_json_string(entry, "gameVersion"))
-		        	? wowam_json_string(entry, "gameVersion") : "-",
-		        (NULL != wowam_json_string(entry, "filename"))
-		        	? wowam_json_string(entry, "filename") : "-");
+			wowam_table_row(table, text,
+			                (const gchar *)g_hash_table_lookup(versions, &file_id),
+			                (const gchar *)g_hash_table_lookup(filenames, &file_id),
+			                NULL);
+		}
 	}
 
+	if (0 == wowam_table_rows(table)) {
+		wowam_print_line(WOWAM_STYLE_WARN, "no files published for %s",
+		                 app->flavor->key);
+		return TRUE;
+	}
+
+	wowam_table_print(table);
 	return TRUE;
 }
 
@@ -875,8 +995,10 @@ wowam_cmd_install(
 			return FALSE;
 		}
 
-		wowam_say("%s (%s, %" G_GINT64_FORMAT ")",
-		          (NULL != name) ? name : slug, slug, mod_id);
+		wowam_print_line(WOWAM_STYLE_NAME, "%s",
+		                 (NULL != name) ? name : slug);
+		wowam_print_line(WOWAM_STYLE_DIM, "  %s \xc2\xb7 %" G_GINT64_FORMAT,
+		                 slug, mod_id);
 
 		if (!latest_file_id(app, mod_id, &file_id, error)) {
 			return FALSE;
@@ -906,6 +1028,7 @@ wowam_cmd_list(
     const gchar * const  *arguments,
     GError              **error
 ){
+	g_autoptr(WowamTable) table = NULL;
 	GPtrArray *addons;
 	guint i;
 
@@ -920,7 +1043,11 @@ wowam_cmd_list(
 		return TRUE;
 	}
 
-	g_print("%-34s %-9s %-10s %s\n", "ADDON", "ID", "FILE", "FOLDERS");
+	table = wowam_table_new();
+	wowam_table_column(table, "ADDON", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
+	wowam_table_column(table, "ID", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_ID, FALSE);
+	wowam_table_column(table, "FILE", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_ID, FALSE);
+	wowam_table_column(table, "FOLDERS", WOWAM_ALIGN_LEFT, WOWAM_STYLE_DIM, TRUE);
 
 	addons = wowam_state_addons(app->state);
 	for (i = 0; i < addons->len; i++) {
@@ -933,9 +1060,13 @@ wowam_cmd_list(
 		file_id = g_strdup_printf("%" G_GINT64_FORMAT, addon->file_id);
 		folders = join_strings(addon->folders);
 
-		g_print("%-34s %-9s %-10s %s\n", addon->key, mod_id, file_id, folders);
+		wowam_table_row(table, addon->key, mod_id, file_id, folders, NULL);
 	}
 
+	wowam_table_print(table);
+	wowam_print_rule();
+	wowam_print_line(WOWAM_STYLE_DIM, "%u managed for %s",
+	                 wowam_state_count(app->state), app->flavor->directory);
 	return TRUE;
 }
 
@@ -1042,6 +1173,7 @@ wowam_cmd_outdated(
 ){
 	g_autoptr(GPtrArray) selected = NULL;
 	g_autoptr(GPtrArray) updates = NULL;
+	g_autoptr(WowamTable) table = NULL;
 	guint i;
 
 	if (!wowam_app_require_api(app, error)
@@ -1070,7 +1202,11 @@ wowam_cmd_outdated(
 		return TRUE;
 	}
 
-	g_print("%-34s %-9s %-10s %s\n", "ADDON", "ID", "INSTALLED", "AVAILABLE");
+	table = wowam_table_new();
+	wowam_table_column(table, "ADDON", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
+	wowam_table_column(table, "ID", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_ID, FALSE);
+	wowam_table_column(table, "INSTALLED", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_DIM, FALSE);
+	wowam_table_column(table, "AVAILABLE", WOWAM_ALIGN_RIGHT, WOWAM_STYLE_GOOD, FALSE);
 
 	for (i = 0; i < updates->len; i++) {
 		const PendingUpdate *pending = g_ptr_array_index(updates, i);
@@ -1082,10 +1218,14 @@ wowam_cmd_outdated(
 		installed = g_strdup_printf("%" G_GINT64_FORMAT, pending->addon->file_id);
 		available = g_strdup_printf("%" G_GINT64_FORMAT, pending->available);
 
-		g_print("%-34s %-9s %-10s %s\n", pending->addon->key, mod_id,
-		        installed, available);
+		wowam_table_row(table, pending->addon->key, mod_id, installed,
+		                available, NULL);
 	}
 
+	wowam_table_print(table);
+	wowam_print_rule();
+	wowam_print_line(WOWAM_STYLE_WARN, "%u of %u addon(s) have a newer file",
+	                 updates->len, wowam_state_count(app->state));
 	return TRUE;
 }
 
@@ -1133,9 +1273,11 @@ wowam_cmd_update(
 		gint64 mod_id = pending->addon->mod_id;
 		gint64 installed = pending->addon->file_id;
 
-		wowam_say("%s: %" G_GINT64_FORMAT " -> %" G_GINT64_FORMAT,
-		          (NULL != name && '\0' != name[0]) ? name : key,
-		          installed, pending->available);
+		wowam_print_line(WOWAM_STYLE_NAME, "%s",
+		                 (NULL != name && '\0' != name[0]) ? name : key);
+		wowam_print_line(WOWAM_STYLE_DIM,
+		                 "  %" G_GINT64_FORMAT " \xe2\x86\x92 %" G_GINT64_FORMAT,
+		                 installed, pending->available);
 
 		if (!install_file(app, key, mod_id, pending->available, name,
 		                  (NULL != slug) ? slug : key, error)) {
@@ -1207,12 +1349,17 @@ wowam_cmd_remove(
 			? join_strings(addon->folders)
 			: g_strdup("(no folders recorded)");
 
-		wowam_say("%s: %s", key, joined);
+		wowam_print_line(WOWAM_STYLE_NAME, "%s", key);
+		wowam_print_line(WOWAM_STYLE_DIM, "  %s", joined);
 
-		if (!wowam_confirm("Delete %u folder(s) from %s?",
-		                   addon->folders->len, app->addons_dir)) {
-			wowam_say("  skipped");
-			continue;
+		{
+			g_autofree gchar *target = wowam_format_path(app->addons_dir);
+
+			if (!wowam_confirm("  delete %u folder(s) from %s?",
+			                   addon->folders->len, target)) {
+				wowam_print_line(WOWAM_STYLE_WARN, "  skipped");
+				continue;
+			}
 		}
 
 		for (j = 0; j < addon->folders->len; j++) {
@@ -1229,7 +1376,7 @@ wowam_cmd_remove(
 				return FALSE;
 			}
 
-			wowam_say("  removed");
+			wowam_print_line(WOWAM_STYLE_GOOD, "  removed");
 		}
 	}
 
@@ -1295,6 +1442,7 @@ wowam_cmd_adopt(
 	g_autofree gchar *staging = NULL;
 	g_autoptr(GString) body = NULL;
 	g_autoptr(JsonNode) response = NULL;
+	g_autoptr(WowamTable) table = NULL;
 	JsonObject *data;
 	JsonArray *matches;
 	guint i;
@@ -1356,12 +1504,16 @@ wowam_cmd_adopt(
 	}
 
 	if (0 == unmanaged->len) {
-		wowam_say("every addon folder in %s is already managed", app->addons_dir);
+		g_autofree gchar *pretty = wowam_format_path(app->addons_dir);
+
+		wowam_print_line(WOWAM_STYLE_GOOD,
+		                 "every addon folder in %s is already managed", pretty);
 		return TRUE;
 	}
 
-	wowam_say("%u unmanaged folder(s), %u fingerprint(s)",
-	          unmanaged->len, fingerprints->len);
+	wowam_print_line(WOWAM_STYLE_DIM,
+	                 "%u unmanaged folder(s), %u fingerprint(s)",
+	                 unmanaged->len, fingerprints->len);
 
 	if (0 == fingerprints->len) {
 		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_NOT_FOUND,
@@ -1393,8 +1545,8 @@ wowam_cmd_adopt(
 	data = wowam_json_data_object(response);
 	matches = wowam_json_array(data, "exactMatches");
 
-	wowam_say("CurseForge matched %u file(s)",
-	          (NULL != matches) ? json_array_get_length(matches) : 0);
+	wowam_print_line(WOWAM_STYLE_DIM, "CurseForge matched %u file(s)",
+	                 (NULL != matches) ? json_array_get_length(matches) : 0);
 
 	if (wowam_log_is_verbose()) {
 		JsonArray *recognised = wowam_json_array(data, "exactFingerprints");
@@ -1410,10 +1562,24 @@ wowam_cmd_adopt(
 	}
 
 	if (NULL == matches || 0 == json_array_get_length(matches)) {
-		wowam_say("nothing to adopt.  If you expected matches, "
-		          "see docs/fingerprinting.org");
+		wowam_print_line(WOWAM_STYLE_WARN,
+		                 "nothing to adopt.  If you expected matches, "
+		                 "see docs/fingerprinting.org");
 		return TRUE;
 	}
+
+	wowam_print_rule();
+
+	/* The project name is the least useful column and the widest - CurseForge
+	 * names carry long parenthetical suffixes - so it shrinks first and the
+	 * slug and folders, which are what the state file keys on and what lands
+	 * on disk, keep their width. */
+	table = wowam_table_new();
+	wowam_table_column(table, "ADDON", WOWAM_ALIGN_LEFT, WOWAM_STYLE_PLAIN, TRUE);
+	/* The slug never shrinks: it is the value a reader copies into the next
+	 * command, and a truncated one is worse than useless. */
+	wowam_table_column(table, "SLUG", WOWAM_ALIGN_LEFT, WOWAM_STYLE_NAME, FALSE);
+	wowam_table_column(table, "FOLDERS", WOWAM_ALIGN_LEFT, WOWAM_STYLE_DIM, TRUE);
 
 	for (i = 0; i < json_array_get_length(matches); i++) {
 		JsonObject *match = json_array_get_object_element(matches, i);
@@ -1474,8 +1640,8 @@ wowam_cmd_adopt(
 		}
 
 		joined = join_strings(present);
-		wowam_say("%s (%s): %s", (NULL != mod_name) ? mod_name : mod_slug,
-		          mod_slug, joined);
+		wowam_table_row(table, (NULL != mod_name) ? mod_name : mod_slug,
+		                mod_slug, joined, NULL);
 
 		if (app->dry_run) {
 			continue;
@@ -1501,11 +1667,19 @@ wowam_cmd_adopt(
 		}
 	}
 
+	wowam_table_print(table);
+
 	if (!wowam_app_save_state(app, error)) {
 		return FALSE;
 	}
 
+	wowam_print_rule();
+	wowam_print_line(WOWAM_STYLE_GOOD, "claimed %u addon(s)",
+	                 wowam_table_rows(table));
+
 	if (app->dry_run) {
+		wowam_print_line(WOWAM_STYLE_DIM,
+		                 "dry run: nothing was written");
 		return TRUE;
 	}
 
@@ -1521,7 +1695,8 @@ wowam_cmd_adopt(
 	}
 
 	if (remaining > 0) {
-		wowam_say("%u folder(s) still unmanaged", remaining);
+		wowam_print_line(WOWAM_STYLE_WARN, "%u folder(s) still unmanaged",
+		                 remaining);
 	}
 
 	return TRUE;
@@ -1538,6 +1713,7 @@ wowam_cmd_fingerprint(
     GError              **error
 ){
 	g_auto(GStrv) extensions = NULL;
+	g_autoptr(WowamTable) table = NULL;
 	gboolean failed = FALSE;
 	gsize i;
 
@@ -1563,6 +1739,17 @@ wowam_cmd_fingerprint(
 	if (NULL != app->fingerprint_extensions) {
 		extensions = g_strsplit(app->fingerprint_extensions, ",", -1);
 	}
+
+	table = wowam_table_new();
+	wowam_table_column(table, "FINGERPRINT", WOWAM_ALIGN_RIGHT,
+	                   WOWAM_STYLE_ID, FALSE);
+
+	if (app->fingerprint_addon || app->fingerprint_folder) {
+		wowam_table_column(table, "FILES", WOWAM_ALIGN_RIGHT,
+		                   WOWAM_STYLE_DIM, FALSE);
+	}
+
+	wowam_table_column(table, "PATH", WOWAM_ALIGN_LEFT, WOWAM_STYLE_PLAIN, TRUE);
 
 	for (i = 0; NULL != arguments[i]; i++) {
 		g_autoptr(GError) local = NULL;
@@ -1593,13 +1780,23 @@ wowam_cmd_fingerprint(
 
 		if (app->quiet) {
 			g_print("%u\n", fingerprint);
-		} else if (app->fingerprint_addon || app->fingerprint_folder) {
-			g_print("%u\t%" G_GSIZE_FORMAT "\t%s\n", fingerprint, count,
-			        arguments[i]);
-		} else {
-			g_print("%u\t%s\n", fingerprint, arguments[i]);
+			continue;
+		}
+
+		{
+			g_autofree gchar *value = g_strdup_printf("%u", fingerprint);
+			g_autofree gchar *files = g_strdup_printf("%" G_GSIZE_FORMAT, count);
+			g_autofree gchar *pretty = wowam_format_path(arguments[i]);
+
+			if (app->fingerprint_addon || app->fingerprint_folder) {
+				wowam_table_row(table, value, files, pretty, NULL);
+			} else {
+				wowam_table_row(table, value, pretty, NULL);
+			}
 		}
 	}
+
+	wowam_table_print(table);
 
 	if (failed) {
 		g_set_error(error, WOWAM_ERROR, WOWAM_ERROR_GENERAL,

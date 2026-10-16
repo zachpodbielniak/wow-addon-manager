@@ -30,7 +30,9 @@ src/core/wowam-fs.c       Filesystem access, local or over ssh.
 src/core/wowam-zip.c      Addon archives: central directory, CRC, path checks.
 src/core/wowam-murmur2.c  Fingerprinting: the hash, the fold, the file sets.
 src/core/wowam-log.c      say / debug / warn / error / confirm.
+src/core/wowam-format.c   Aligned tables, styling, widths, abbreviation.
 
+tests/test-format.c       Piped output: tab separated and lossless.
 tests/test-murmur2.c      The hash, the fold, and the two file-set rules.
 tests/test-state.c        Config and state, including YAML round trips.
 tests/test-zip.c          Archive reading, CRC failure, unsafe paths.
@@ -176,6 +178,25 @@ The file is YAML because it is the format to read by hand when something is wron
 ** The folder list comes from the archive
 
 CurseForge's =modules= array names an addon's folders, but the archive is what actually lands on disk. =install= records the archive's top-level directories, so uninstalling removes precisely what was installed, and an update whose module list changed cleans up after itself. =adopt= is the exception - it has no archive, so it uses =modules= intersected with what exists.
+
+** Output is a presentation concern, decided once
+
+=wowam-format.c= owns every decision about how output looks: whether this run
+writes to a terminal, how wide it is, whether colour is wanted, and how a
+table resolves its column widths. A command builds a table and prints it; it
+does not know which shape it got.
+
+That split is what lets piped output be a different thing from terminal
+output without the commands carrying two code paths. Piped, the table is tab
+separated and never truncated, so it is machine readable and lossless. On a
+terminal it is padded, coloured and fitted to the window. The integration
+suite captures through a pipe, so it always sees the complete unstyled text -
+which is why 136 assertions about output survived this change untouched.
+
+Columns declare whether they may shrink. The ones that may are the
+descriptive ones; a slug or a state key never shrinks, because that is the
+value a reader copies into the next command and a truncated one is worse than
+useless.
 
 ** Nothing exits the process
 

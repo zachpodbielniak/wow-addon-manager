@@ -31,6 +31,7 @@
 
 /* Core: output, filesystem access, archives, fingerprinting */
 #include "core/wowam-log.h"
+#include "core/wowam-format.h"
 #include "core/wowam-fs.h"
 #include "core/wowam-zip.h"
 #include "core/wowam-murmur2.h"
