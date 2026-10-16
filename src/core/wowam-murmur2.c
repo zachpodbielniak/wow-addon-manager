@@ -408,6 +408,67 @@ wowam_murmur2_fingerprint_folder(
 static const gchar * const xml_extension[] = { "xml", NULL };
 static const gchar * const toc_extension[] = { "toc", NULL };
 
+/* Files the game loads without being asked, so they contribute to an addon's
+ * fingerprint even though no .toc lists them.  Matched case insensitively
+ * against the folder's top level. */
+static const gchar * const implicit_files[] = { "Bindings.xml", NULL };
+
+/* Records every file under @path in @index, keyed by its lower cased path
+ * relative to the addon folder and valued by the path as it is really
+ * spelled.  @prefix is the directory being scanned, relative to the addon
+ * folder, or "" for the folder itself.
+ *
+ * The index exists because .toc and .xml references are written for Windows,
+ * where lookups ignore case: an addon may list Themes\\waypointRegistry.lua
+ * for a file actually named WaypointRegistry.lua.  Resolving references with
+ * a plain stat() therefore drops real files on a case sensitive filesystem,
+ * and a fingerprint computed from a short file set matches nothing. */
+static void
+index_folder(
+    const gchar    *path,
+    const gchar    *prefix,
+    GHashTable     *index
+){
+	g_autoptr(GDir) dir = NULL;
+	const gchar *name;
+
+	dir = g_dir_open(path, 0, NULL);
+	if (NULL == dir) {
+		return;
+	}
+
+	while (NULL != (name = g_dir_read_name(dir))) {
+		g_autofree gchar *child = g_build_filename(path, name, NULL);
+		g_autofree gchar *relative = NULL;
+		g_autofree gchar *key = NULL;
+
+		relative = ('\0' == prefix[0])
+			? g_strdup(name)
+			: g_strconcat(prefix, "/", name, NULL);
+
+		if (g_file_test(child, G_FILE_TEST_IS_DIR)) {
+			index_folder(child, relative, index);
+			continue;
+		}
+
+		if (!g_file_test(child, G_FILE_TEST_IS_REGULAR)) {
+			continue;
+		}
+
+		/* First spelling wins; a case insensitive filesystem cannot present
+		 * two entries that differ only in case anyway.  The key is built
+		 * before the insert: C does not order argument evaluation, so
+		 * stealing the value in the same call can leave the key reading a
+		 * pointer that has already been cleared. */
+		key = g_ascii_strdown(relative, -1);
+		if (!g_hash_table_contains(index, key)) {
+			g_hash_table_insert(index,
+			                    g_steal_pointer(&key),
+			                    g_steal_pointer(&relative));
+		}
+	}
+}
+
 /* Converts a reference as written in a .toc or .xml - Windows separators,
  * possibly with . and .. components - into a path relative to the addon
  * folder.  @base is the directory the referring file lives in, relative to
@@ -469,60 +530,104 @@ resolve_reference(
 	return g_strjoinv("/", (gchar **)stack->pdata);
 }
 
-/* Appends every path referenced by an .xml through Script or Include
- * elements.  This is a deliberate scan rather than an XML parse: the
- * interesting shape is file="..." and these files are not always well formed
- * (addons ship them with unescaped ampersands and stray markup). */
+/* Appends every path referenced by an .xml through a Script or Include
+ * element.  The shape accepted is deliberately narrow:
+ *
+ *     <Script file="Core.lua"/>
+ *
+ * - the element name, one or more spaces, file="...", optional spaces, and a
+ * self closing bracket.  CurseForge accepts no more than that, and matching
+ * it exactly matters in both directions.  An addon that writes
+ * <Script file = "x.lua"/> or <Script file="x.lua"></Script> has that file
+ * left out of its published fingerprint, so counting it here would make the
+ * folder unrecognisable; see docs/fingerprinting.org.
+ *
+ * Commented out markup is skipped, because the game never loads it. */
 static void
 collect_xml_references(
     const gchar    *contents,
     gsize           length,
     GPtrArray      *references
 ){
-	gsize i;
+	const gchar *end = contents + length;
+	const gchar *cursor;
 
-	for (i = 0; i + 4 < length; i++) {
-		const gchar *cursor;
+	for (cursor = contents; cursor < end; cursor++) {
 		const gchar *start;
+		gsize remaining;
 
-		if (0 != g_ascii_strncasecmp(contents + i, "file", 4)) {
+		if ('<' != *cursor) {
 			continue;
 		}
 
-		/* Must be a whole attribute name, not the tail of another word. */
-		if (i > 0 && (g_ascii_isalnum(contents[i - 1]) || '_' == contents[i - 1])) {
+		remaining = (gsize)(end - cursor);
+
+		/* Addons routinely disable an Include by wrapping it in a comment;
+		 * the file it names then contributes nothing. */
+		if (remaining >= 4 && 0 == strncmp(cursor, "<!--", 4)) {
+			const gchar *close;
+
+			close = g_strstr_len(cursor + 4, (gssize)(remaining - 4), "-->");
+			if (NULL == close) {
+				/* Unterminated: nothing after it can be a reference. */
+				return;
+			}
+
+			cursor = close + 2;
 			continue;
 		}
 
-		cursor = contents + i + 4;
-		while (cursor < contents + length && g_ascii_isspace(*cursor)) {
+		if (remaining > 7 && 0 == g_ascii_strncasecmp(cursor, "<Script", 7)) {
+			cursor += 7;
+		} else if (remaining > 8 && 0 == g_ascii_strncasecmp(cursor, "<Include", 8)) {
+			cursor += 8;
+		} else {
+			continue;
+		}
+
+		/* At least one space has to separate the name from the attribute. */
+		if (cursor >= end || !g_ascii_isspace(*cursor)) {
+			cursor--;
+			continue;
+		}
+
+		while (cursor < end && g_ascii_isspace(*cursor)) {
 			cursor++;
 		}
 
-		if (cursor >= contents + length || '=' != *cursor) {
+		/* No spaces are tolerated around the equals sign or the quote. */
+		if ((gsize)(end - cursor) < 6 || 0 != g_ascii_strncasecmp(cursor, "file=\"", 6)) {
+			cursor--;
 			continue;
 		}
 
-		cursor++;
-		while (cursor < contents + length && g_ascii_isspace(*cursor)) {
-			cursor++;
-		}
-
-		if (cursor >= contents + length || '"' != *cursor) {
-			continue;
-		}
-
-		cursor++;
+		cursor += 6;
 		start = cursor;
-		while (cursor < contents + length && '"' != *cursor) {
+		while (cursor < end && '"' != *cursor) {
 			cursor++;
 		}
 
-		if (cursor < contents + length && cursor > start) {
-			g_ptr_array_add(references, g_strndup(start, (gsize)(cursor - start)));
+		if (cursor >= end) {
+			return;
 		}
 
-		i = (gsize)(cursor - contents);
+		{
+			g_autofree gchar *value = g_strndup(start, (gsize)(cursor - start));
+			const gchar *tail = cursor + 1;
+
+			while (tail < end && g_ascii_isspace(*tail)) {
+				tail++;
+			}
+
+			/* Only a self closing element counts. */
+			if ((gsize)(end - tail) >= 2 && 0 == strncmp(tail, "/>", 2)) {
+				if ('\0' != value[0]) {
+					g_ptr_array_add(references, g_steal_pointer(&value));
+				}
+
+				cursor = tail + 1;
+			}
+		}
 	}
 }
 
@@ -533,6 +638,7 @@ collect_xml_references(
 static void
 add_reference(
     const gchar    *root,
+    GHashTable     *index,
     const gchar    *relative,
     GHashTable     *seen,
     GPtrArray      *ordered
@@ -542,6 +648,7 @@ add_reference(
 	g_autofree gchar *contents = NULL;
 	g_autoptr(GPtrArray) references = NULL;
 	g_autofree gchar *base = NULL;
+	const gchar *actual;
 	const gchar *last_slash;
 	gsize length;
 	guint i;
@@ -551,10 +658,15 @@ add_reference(
 		return;
 	}
 
-	full = g_build_filename(root, relative, NULL);
-	if (!g_file_test(full, G_FILE_TEST_IS_REGULAR)) {
+	/* Resolve the reference the way the game does, ignoring case, and carry
+	 * on with the name the file really has so the read below succeeds. */
+	actual = g_hash_table_lookup(index, key);
+	if (NULL == actual) {
 		return;
 	}
+
+	relative = actual;
+	full = g_build_filename(root, relative, NULL);
 
 	g_hash_table_add(seen, g_steal_pointer(&key));
 	g_ptr_array_add(ordered, g_strdup(relative));
@@ -581,7 +693,7 @@ add_reference(
 
 		child = resolve_reference(base, g_ptr_array_index(references, i));
 		if (NULL != child) {
-			add_reference(root, child, seen, ordered);
+			add_reference(root, index, child, seen, ordered);
 		}
 	}
 }
@@ -590,6 +702,7 @@ add_reference(
 static void
 add_toc(
     const gchar    *root,
+    GHashTable     *index,
     const gchar    *toc_name,
     GHashTable     *seen,
     GPtrArray      *ordered
@@ -599,7 +712,7 @@ add_toc(
 	g_auto(GStrv) lines = NULL;
 	gsize i;
 
-	add_reference(root, toc_name, seen, ordered);
+	add_reference(root, index, toc_name, seen, ordered);
 
 	full = g_build_filename(root, toc_name, NULL);
 	if (!g_file_get_contents(full, &contents, NULL, NULL)) {
@@ -610,7 +723,6 @@ add_toc(
 	for (i = 0; NULL != lines[i]; i++) {
 		g_autofree gchar *trimmed = NULL;
 		g_autofree gchar *resolved = NULL;
-		gchar *bracket;
 
 		trimmed = g_strdup(lines[i]);
 		g_strstrip(trimmed);
@@ -621,20 +733,18 @@ add_toc(
 		}
 
 		/* Modern .toc files qualify entries with load conditions, as in
-		 * "retail.lua [AllowLoadGameType standard]". */
-		bracket = strchr(trimmed, '[');
-		if (NULL != bracket) {
-			*bracket = '\0';
-			g_strchomp(trimmed);
-		}
-
-		if ('\0' == trimmed[0]) {
+		 * "retail.lua [AllowLoadGameType standard]", and name whole families
+		 * of files with a placeholder, as in "Locale\\[TextLocale].lua".
+		 * Neither contributes: CurseForge takes a conditional entry to be a
+		 * file it cannot resolve, so the published fingerprint is computed
+		 * without it. */
+		if (NULL != strchr(trimmed, '[')) {
 			continue;
 		}
 
 		resolved = resolve_reference("", trimmed);
 		if (NULL != resolved) {
-			add_reference(root, resolved, seen, ordered);
+			add_reference(root, index, resolved, seen, ordered);
 		}
 	}
 }
@@ -666,11 +776,13 @@ wowam_murmur2_fingerprint_addon(
     GError      **error
 ){
 	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GHashTable) index = NULL;
 	g_autoptr(GHashTable) seen = NULL;
 	g_autoptr(GPtrArray) ordered = NULL;
 	g_autoptr(GPtrArray) tocs = NULL;
 	g_autofree guint32 *fingerprints = NULL;
 	const gchar *name;
+	gsize j;
 	guint i;
 
 	g_return_val_if_fail(path != NULL, FALSE);
@@ -682,7 +794,9 @@ wowam_murmur2_fingerprint_addon(
 	}
 
 	/* Collect the .toc files first and in a stable order, so the set does not
-	 * depend on directory iteration order. */
+	 * depend on directory iteration order.  Only the folder's own top level
+	 * is considered: a bundled library ships its own .toc, but the game never
+	 * loads it, so it contributes nothing. */
 	tocs = g_ptr_array_new_with_free_func(g_free);
 	while (NULL != (name = g_dir_read_name(dir))) {
 		g_autofree gchar *child = g_build_filename(path, name, NULL);
@@ -698,11 +812,19 @@ wowam_murmur2_fingerprint_addon(
 
 	g_ptr_array_sort_values(tocs, (GCompareFunc)g_ascii_strcasecmp);
 
+	index = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	index_folder(path, "", index);
+
 	seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	ordered = g_ptr_array_new_with_free_func(g_free);
 
 	for (i = 0; i < tocs->len; i++) {
-		add_toc(path, g_ptr_array_index(tocs, i), seen, ordered);
+		add_toc(path, index, g_ptr_array_index(tocs, i), seen, ordered);
+	}
+
+	/* The game loads these on its own, so they count even when unlisted. */
+	for (j = 0; NULL != implicit_files[j]; j++) {
+		add_reference(path, index, implicit_files[j], seen, ordered);
 	}
 
 	if (NULL != out_file_count) {

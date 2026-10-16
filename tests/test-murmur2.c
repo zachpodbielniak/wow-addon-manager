@@ -374,12 +374,18 @@ test_addon_follows_the_manifest(void)
 	g_assert_cmpuint(actual, ==, expected);
 }
 
-/* Load conditions in square brackets are not part of the file name, and an
- * entry that does not exist is simply skipped. */
+/* An entry carrying a load condition does not contribute, nor does one that
+ * does not exist, so only the .toc itself is left.  Excluding conditional
+ * entries is what CurseForge does; counting Retail.lua here would make every
+ * addon that uses a load condition unrecognisable. */
 static void
 test_addon_handles_toc_syntax(void)
 {
-	const gchar *extra[] = { "Retail.lua", "-- retail\n", NULL, NULL };
+	const gchar *extra[] = {
+		"Retail.lua", "-- retail\n",
+		"Plain.lua", "-- plain\n",
+		NULL, NULL
+	};
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *folder = NULL;
 	guint32 fingerprint;
@@ -388,7 +394,9 @@ test_addon_handles_toc_syntax(void)
 	folder = make_addon("Cond",
 	                    "## Interface: 110007\n"
 	                    "\n"
+	                    "Plain.lua\n"
 	                    "Retail.lua [AllowLoadGameType standard]\n"
+	                    "Locale\\[TextLocale].lua [AllowLoadTextLocale deDE]\n"
 	                    "Missing.lua\n"
 	                    "## Title: ignored\n",
 	                    extra);
@@ -426,6 +434,126 @@ test_addon_follows_xml_includes(void)
 
 	/* Embed.toc, embeds.xml and Libs/Lib.lua; the .xsd escapes the folder. */
 	g_assert_cmpuint(count, ==, 3);
+}
+
+/* A reference is resolved the way Windows resolves it, ignoring case.  Real
+ * addons rely on this - TomTom lists Themes\\waypointThemeRegistry.lua for a
+ * file named WaypointThemeRegistry.lua - and a case sensitive lookup drops
+ * the file, which changes the fingerprint to one that matches nothing. */
+static void
+test_addon_resolves_case_insensitively(void)
+{
+	const gchar *extra[] = {
+		"Themes/WaypointRegistry.lua", "-- registry\n",
+		NULL, NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = NULL;
+	guint32 fingerprint;
+	gsize count;
+
+	folder = make_addon("Case",
+	                    "## Interface: 110007\n"
+	                    "Themes\\waypointregistry.LUA\n",
+	                    extra);
+
+	count = 0;
+	g_assert_true(wowam_murmur2_fingerprint_addon(folder, &fingerprint, &count, &error));
+	g_assert_no_error(error);
+
+	/* Case.toc and Themes/WaypointRegistry.lua. */
+	g_assert_cmpuint(count, ==, 2);
+}
+
+/* Only a self closing element with file=" and no spaces around the equals is
+ * a reference.  CurseForge accepts no more than that, so a file named by a
+ * looser spelling is absent from the published fingerprint and must be left
+ * out here as well. */
+static void
+test_addon_requires_strict_reference_syntax(void)
+{
+	const gchar *extra[] = {
+		"embeds.xml",
+			"<Ui>\n"
+			"<Script file=\"Good.lua\"/>\n"
+			"<Script file = \"Spaced.lua\"/>\n"
+			"<Script file=\"Closed.lua\"></Script>\n"
+			"</Ui>\n",
+		"Good.lua", "-- good\n",
+		"Spaced.lua", "-- spaced\n",
+		"Closed.lua", "-- closed\n",
+		NULL, NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = NULL;
+	guint32 fingerprint;
+	gsize count;
+
+	folder = make_addon("Strict", "## Interface: 110007\nembeds.xml\n", extra);
+
+	count = 0;
+	g_assert_true(wowam_murmur2_fingerprint_addon(folder, &fingerprint, &count, &error));
+	g_assert_no_error(error);
+
+	/* Strict.toc, embeds.xml and Good.lua only. */
+	g_assert_cmpuint(count, ==, 3);
+}
+
+/* Markup inside an XML comment is not a reference.  Addons disable an Include
+ * by commenting it out, and the game never loads what it names. */
+static void
+test_addon_ignores_commented_references(void)
+{
+	const gchar *extra[] = {
+		"embeds.xml",
+			"<Ui>\n"
+			"<Script file=\"Live.lua\"/>\n"
+			"<!-- <Script file=\"Dead.lua\"/> -->\n"
+			"</Ui>\n",
+		"Live.lua", "-- live\n",
+		"Dead.lua", "-- dead\n",
+		NULL, NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = NULL;
+	guint32 fingerprint;
+	gsize count;
+
+	folder = make_addon("Commented", "## Interface: 110007\nembeds.xml\n", extra);
+
+	count = 0;
+	g_assert_true(wowam_murmur2_fingerprint_addon(folder, &fingerprint, &count, &error));
+	g_assert_no_error(error);
+
+	/* Commented.toc, embeds.xml and Live.lua. */
+	g_assert_cmpuint(count, ==, 3);
+}
+
+/* Bindings.xml is loaded by the game without any .toc listing it, so it
+ * contributes; and a bundled library's own .toc is never loaded, so neither
+ * it nor the files only it lists contribute. */
+static void
+test_addon_implicit_and_nested_manifests(void)
+{
+	const gchar *extra[] = {
+		"Bindings.xml", "<Bindings/>\n",
+		"Libs/Inner/Inner.toc", "## Interface: 110007\nOnly.lua\n",
+		"Libs/Inner/Only.lua", "-- only the nested toc lists this\n",
+		NULL, NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = NULL;
+	guint32 fingerprint;
+	gsize count;
+
+	folder = make_addon("Implicit", "## Interface: 110007\n", extra);
+
+	count = 0;
+	g_assert_true(wowam_murmur2_fingerprint_addon(folder, &fingerprint, &count, &error));
+	g_assert_no_error(error);
+
+	/* Implicit.toc and Bindings.xml; nothing under Libs/Inner. */
+	g_assert_cmpuint(count, ==, 2);
 }
 
 /* The extension rule is the other candidate, and it selects by extension
@@ -529,6 +657,14 @@ main(
 	g_test_add_func("/addon/follows-manifest", test_addon_follows_the_manifest);
 	g_test_add_func("/addon/toc-syntax", test_addon_handles_toc_syntax);
 	g_test_add_func("/addon/xml-includes", test_addon_follows_xml_includes);
+	g_test_add_func("/addon/case-insensitive",
+	                test_addon_resolves_case_insensitively);
+	g_test_add_func("/addon/strict-references",
+	                test_addon_requires_strict_reference_syntax);
+	g_test_add_func("/addon/commented-references",
+	                test_addon_ignores_commented_references);
+	g_test_add_func("/addon/implicit-and-nested",
+	                test_addon_implicit_and_nested_manifests);
 	g_test_add_func("/addon/missing-folder", test_addon_missing_folder);
 	g_test_add_func("/folder/by-extension", test_folder_selects_by_extension);
 	g_test_add_func("/folder/no-contributors", test_folder_without_contributors);

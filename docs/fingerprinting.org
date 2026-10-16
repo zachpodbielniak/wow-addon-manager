@@ -3,8 +3,8 @@
 #+authors: Zach Podbielniak
 #+categories: wow, addons, curseforge, hashing, reverse-engineering
 #+created: 2026-10-15T00:00:00-04:00
-#+updated: 2026-10-15T00:00:00-04:00
-#+version: 0.1.0
+#+updated: 2026-10-16T00:00:00-04:00
+#+version: 0.2.0
 
 * The problem
 
@@ -37,12 +37,19 @@ Sorting is why the result does not depend on directory iteration order. Unsigned
 
 ** Which files contribute
 
-This is the part that is only partly known. =wowam= implements the two best candidates and offers both.
+The contributing set is *the files the game actually loads*, not the files that happen to be in the folder. A folder's own =.toc= files seed the walk; every path they list contributes; every =Script= or =Include= element in a contributing =.xml= pulls in another file, recursively; and the files the client loads without being asked (=Bindings.xml=) contribute even though nothing lists them.
 
-- =--addon= (=wowam_murmur2_fingerprint_addon()=, the default for =adopt=) :: the manifest walk. Every =.toc= in the folder, every path those =.toc= files list, and - following =Script= and =Include= elements - everything reachable from the =.xml= files among them. Load conditions in square brackets are stripped, entries that do not exist are skipped, and a reference that climbs out of the addon folder is ignored.
-- =--folder= (=wowam_murmur2_fingerprint_folder()=) :: the extension filter. Every file under the folder, recursively, whose extension is in a list that defaults to =toc,lua=.
+Five details are load-bearing, each measured against published fingerprints:
 
-=adopt= computes both for every unmanaged folder and posts both, because they disagree often enough to matter and an extra integer in a request body costs nothing.
+- *Nothing else counts.* Media, documentation, licences and the leftovers of a bundled library are ignored. =TomTom= ships 116 files, 74 of which are =.toc=, =.lua= or =.xml=, and 68 contribute.
+- *A nested =.toc= is not a manifest.* An embedded library ships its own =.toc=, the game never loads it, and so neither it nor anything only it lists contributes. Only the folder's top level is scanned for manifests.
+- *References resolve case-insensitively.* =.toc= and =.xml= references are written for Windows. =TomTom.toc= lists =Themes\waypointThemeRegistry.lua= for a file named =WaypointThemeRegistry.lua=; resolving that with a plain =stat()= drops a real file on a case-sensitive filesystem, and the fingerprint then matches nothing.
+- *The reference syntax CurseForge accepts is narrow.* Exactly =<Script file="x.lua"/>=: element name, whitespace, =file="=, the value, optional whitespace, self-closing bracket. =<Script file = "x.lua"/>= (spaces around the equals) and =<Script file="x.lua"></Script>= (not self-closing) are *not* recognised by CurseForge, so the files they name are absent from the published fingerprint and have to be left out here too. Commented-out markup is skipped, as the game skips it.
+- *An entry carrying a load condition does not contribute.* =retail.lua [AllowLoadGameType standard]= and =Locale\[TextLocale].lua [AllowLoadTextLocale deDE]= are excluded entirely; the condition is not stripped to recover a filename.
+
+The last three are quirks of CurseForge's implementation rather than of the game, which is exactly why they must be reproduced: the goal is to agree with CurseForge, not to be right about what WoW loads.
+
+=wowam_murmur2_fingerprint_addon()= is this walk and is what =adopt= uses. It agrees with CurseForge on *624 of 652* published modules (95.7%) across a corpus of roughly 400 archives. =wowam_murmur2_fingerprint_folder()= remains as a second opinion, selecting by extension instead; =adopt= posts both, because an extra integer in a request body costs nothing.
 
 * How it was recovered
 
@@ -62,34 +69,25 @@ That search produced the fold on the first two addons: the decimal-join with see
 
 ** Measuring the file set
 
-The fold was solved; the contributing file set was not, and small addons could not settle it because in a two-file addon every candidate rule selects the same two files.
+The fold was solved early; the contributing file set was not, and small addons could not settle it, because in a two-file addon every candidate rule selects the same two files.
 
-The =/v1/fingerprints/{gameId}= endpoint turns out to be a usable oracle: its =exactFingerprints= field reports *which* of the posted values it recognised. So a rule can be scored. Against a real installation of 140 addon folders, each candidate rule was used to compute 140 fingerprints, posted in one request, and scored by how many came back.
+Three things broke it open.
 
-| Rule | Folders matched | Projects |
-|------+-----------------+----------|
-| union of all =.toc= manifest chains | 43 | 35 |
-| single =.toc= manifest chain | 40 | 32 |
-| extensions =toc,lua,xml=, excluding nested addon folders | 37 | 28 |
-| extensions =toc,lua,xml= | 36 | 27 |
-| extensions =toc,lua,xml=, excluding =Libs/= | 35 | 26 |
-| extensions =toc,lua,xml,tga,blp= | 31 | 22 |
-| extensions =toc,lua= | 25 | 17 |
-| extensions =toc,lua= non-recursive | 5 | 5 |
-| every file | 1 | 1 |
-| extensions =toc,lua,xml,txt,md= | 1 | 1 |
+*Small addons that have a subdirectory.* Searching for published files under 40 KB whose archive holds one top-level folder, three to nine files, and at least one nested directory produces cases where every subset can be enumerated - 2^7 is nothing. =SpeedyAutoLoot= (7 files) and =AdvancedInterfaceOptions= (8 files) each yielded exactly one contributing set, and =AdvancedInterfaceOptions= settled recursion outright: =semlib/eve.lua= and =semlib/semlib.xml= both contribute, so nested files count and the walk follows =.xml= includes.
 
-Posting the top two rules together reaches 48 folders, and a third adds one more. That is why =adopt= posts two.
+*Exact ground truth on a large addon.* =TomTom= and =Routes= both had an installed copy whose version matched the published file, and both produced identical fingerprints from the installed copy and from the downloaded archive - proving the local bytes were fine and the rule was wrong. Taking the walk's output as a base and searching small additions from the files it skipped and small removals from the files it kept fixed them one at a time; that is what produced =Bindings.xml=, which =Routes= needed as its single missing addition.
 
-The numbers also settle some smaller questions: recursion into subdirectories is required, and adding media or documentation extensions actively hurts.
+*A cached corpus.* Roughly 400 published archives with their =modules[]= fingerprints, scored offline. Every remaining question - whether an XML comment hides a reference, how strictly a reference must be spelled, whether a conditional =.toc= entry counts - was decided by which variant scored higher across hundreds of addons rather than by argument.
+
+One check is worth remembering: posting a published =modules[].fingerprint= and a locally computed value together to =/v1/fingerprints/{gameId}= and seeing which comes back in =exactFingerprints= confirms that the published value is exactly what the endpoint matches on. It is the fastest way to tell "my hash is wrong" from "this addon is not on CurseForge".
 
 * What is still unknown
 
-The manifest walk is the best rule found and it is principled, but it is not the whole truth. =BugSack= v12.1.7 - 25 files, with an =embeds.xml= pulling in eight embedded libraries - does not match under any rule tried: not the manifest chain, not any of the 64 subsets of the extensions it contains, under 18 orderings, 5 separators and both seeds.
+28 of 652 published modules still disagree. They share a shape: an addon bundling a large library whose files are reached in a way the walk does not model. =Clique= (=libs/AceGUI-3.0/= and its widgets) and =TargetedSpells= (=Libs/LibEditMode/widgets/=) are the worked examples, and neither is explained by any addition or removal of up to three files - so something structural is missing rather than one more special case.
 
-Two explanations fit. CurseForge's packager rewrites files at publish time - it substitutes version keywords in the =.toc= and processes =@no-lib-strip@= blocks, which =BugSack= uses - so the fingerprint may be computed before or after a transformation that the downloaded artifact does not show. Or the file set depends on something not yet guessed.
+CurseForge's packager also rewrites files at publish time: it substitutes version keywords in the =.toc= and processes =@no-lib-strip@= blocks. For some addons the fingerprint may therefore be computed over bytes the downloaded artifact does not show, which is unrecoverable from the artifact alone.
 
-Either way the practical ceiling is visible in the measurement: of 140 real folders, 49 were claimed and 91 were not. Many of the 91 are legitimately unmatchable - Blizzard's own addons, anything hand-installed, anything whose local copy has drifted from every published file - but some are addons that =adopt= simply failed to recognise.
+=/v1/fingerprints/fuzzy/{gameId}= appears in the agent's string table and has still not been tried. It exists to match folders whose contents have drifted, which is the other remaining population: a local copy that has been edited by hand.
 
 =adopt= therefore reports the count it could not claim rather than implying it got everything, and =install= remains authoritative: it records the folder list from the archive it extracted.
 
@@ -131,6 +129,6 @@ Three different kinds of confidence, worth keeping distinct.
 
 *Two implementations agreeing.* The integration suite's mock server has its own MurmurHash2, its own normalisation and its own fold, in =tests/mock-curseforge.py=, transcribed independently of the C. It derives each module's fingerprint from the bytes it generated, and both =wowam adopt= and =wowam fingerprint= compute the same value locally; a match means both implementations agree on real file contents through the real code path.
 
-*Internal consistency.* The remaining cases - the derivable empty-input vector, the whitespace set, invariance across line endings, the manifest walk's handling of load conditions and =..= references, order independence of the fold, and that sorting is unsigned - check the implementation against itself.
+*Internal consistency.* The remaining cases - the derivable empty-input vector, the whitespace set, invariance across line endings, the manifest walk's exclusion of conditional entries, its case-insensitive resolution, its rejection of loosely spelled and commented-out references, and its handling of =..=, order independence of the fold, and that sorting is unsigned - check the implementation against itself.
 
 Nothing in the suite talks to CurseForge. The rule's real-world yield is the measurement above, and re-running it needs a key and an installation.
