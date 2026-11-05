@@ -67,6 +67,8 @@ wow
 
 =wowam= prefers this code over the directory name, because Blizzard writes it and the directory name is only a convention. It falls back to the directory name when the file is absent or the code is one it does not recognise, and reports which happened.
 
+=_forever_= holds =wowf=, verified on a real installation after WoW Forever's release (2026-11): it is not in the agent's string table, which predates it, and its product code breaks the =wow_= pattern. The API confirms =gameVersionTypeId= 88568 as /WoW Forever/ (slug =wow-forever=) under =/v1/games/1/version-types=. Its client reports =## Interface: 16001=. No codes are guessed for its test realms; they get added when one is seen.
+
 =_ptr_= and =_xptr_= are *inferred*: real retail installations have them, but the agent's string table does not list them. =wowam= maps both to Retail.
 
 The mapping from =_classic_= to a =gameVersionTypeId= is *inferred* and inherently unstable: Blizzard reuses that one directory for whichever Classic progression expansion is current, so it has meant Wrath, then Cataclysm, then Mists in turn. =wowam= defaults it to =wow_classic_mop= on the grounds that =_classic_titan_= has its own directory, and exposes =--type-id= to correct it.

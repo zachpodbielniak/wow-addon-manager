@@ -24,9 +24,9 @@ If no path is configured, =wowam= looks for one. The layouts it searches, in ord
 
 ** Flavor
 
-World of Warcraft keeps each client build in its own directory under the installation root: =_retail_=, =_classic_era_=, =_classic_=, and the test realms that go with them. CurseForge calls these flavors and identifies each with a =gameVersionTypeId=. An addon published for Retail is a different file from the same addon published for Classic Era, so every =wowam= operation is scoped to exactly one flavor.
+World of Warcraft keeps each client build in its own directory under the installation root: =_retail_=, =_classic_era_=, =_classic_=, =_forever_= (WoW Forever), and the test realms that go with them. CurseForge calls these flavors and identifies each with a =gameVersionTypeId=. An addon published for Retail is a different file from the same addon published for Classic Era, so every =wowam= operation is scoped to exactly one flavor.
 
-Each flavor directory contains a =.flavor.info= file in which Blizzard records the product code - =wow=, =wow_classic_era=, =wow_classic_beta= and so on. =wowam= prefers that code over the directory name, because Blizzard writes it and the directory name is only a convention; it falls back to the directory name when the file is missing, and says so in =wowam flavors=.
+Each flavor directory contains a =.flavor.info= file in which Blizzard records the product code - =wow=, =wow_classic_era=, =wow_classic_beta=, =wowf= for WoW Forever, and so on. =wowam= prefers that code over the directory name, because Blizzard writes it and the directory name is only a convention; it falls back to the directory name when the file is missing, and says so in =wowam flavors=.
 
 A flavor key then maps to a =gameVersionTypeId=. Run =wowam flavors= to see what it found. If only one flavor is installed, =wowam= uses it without being told; otherwise pass =--flavor= or set =flavor:= in the configuration file.
 

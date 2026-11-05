@@ -65,7 +65,7 @@ Arch keeps headers and `.pc` files in the library package, so there is no `-deve
 
 ## Testing
 
-`make tests` runs five GTest binaries and a 209-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
+`make tests` runs five GTest binaries and a 214-assertion integration suite that drives the real binary against `tests/mock-curseforge.py` and a throwaway WoW tree, both locally and through an SSH shim.
 
 That integration suite predates the rewrite from Bash to C and passed unaltered afterwards. **Keep it that way** — it is the behavioural contract, and it is the reason the rewrite was safe. Tests must stay hermetic: no network, no real CurseForge, no touching `~/.config` or `~/.local/state`.
 

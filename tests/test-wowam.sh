@@ -102,6 +102,10 @@ file_contains () {
 	grep -qF -- "${2}" "${1}"
 }
 
+file_lacks () {
+	! grep -qF -- "${2}" "${1}"
+}
+
 # --------------------------------------------------------------------------
 # Fixtures
 # --------------------------------------------------------------------------
@@ -878,6 +882,34 @@ test_flavor_info_product () {
 	mv -- "${SANDBOX}/retail-flavor.info" "${WOW_DIR}/_retail_/.flavor.info"
 }
 
+# WoW Forever sits beside retail in its own _forever_ directory, and its
+# .flavor.info product code is "wowf" rather than following the wow_ pattern.
+# A separate tree keeps the shared fixture's two flavors untouched.
+test_forever_flavor () {
+	local tree="${SANDBOX}/forever-wow"
+
+	mkdir -p -- "${tree}/_retail_/Interface/AddOns" \
+		"${tree}/_forever_/Interface/AddOns"
+	printf 'Product Flavor!STRING:0\r\nwow\r\n' > "${tree}/_retail_/.flavor.info"
+	printf 'Product Flavor!STRING:0\r\nwowf\r\n' > "${tree}/_forever_/.flavor.info"
+
+	run_wowam --wow-path "${tree}" flavors
+	check 'forever flavor is recognised' \
+		file_contains "${SANDBOX}/last-output.txt" 'forever'
+	check 'forever maps to its type id' \
+		file_contains "${SANDBOX}/last-output.txt" '88568'
+	check 'forever is not flagged unrecognised' \
+		file_lacks "${SANDBOX}/last-output.txt" 'unrecognised'
+
+	run_wowam --wow-path "${tree}" --flavor forever list
+	check 'forever resolves by key' test "${LAST_STATUS}" -eq 0
+
+	# Without the marker file the directory name alone must still do.
+	rm -f -- "${tree}/_forever_/.flavor.info"
+	run_wowam --wow-path "${tree}" --flavor _forever_ list
+	check 'forever resolves by directory name' test "${LAST_STATUS}" -eq 0
+}
+
 # Everything below runs through the fake ssh, so it covers resolve_host, the
 # shell quoting, and every fs_* helper in its remote form.
 test_ssh_flavors () {
@@ -1250,6 +1282,7 @@ main () {
 		test_sync
 		test_auto_detection
 		test_flavor_info_product
+		test_forever_flavor
 		test_ssh_flavors
 		test_ssh_install
 		test_ssh_update

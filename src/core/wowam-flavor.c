@@ -48,7 +48,8 @@ static const FlavorTypeId flavor_type_ids[] = {
 
 /* Directory names from the agent's kWoWProcessesToFlavorsMappings tables.
  * _ptr_ and _xptr_ are added here because real retail installations have
- * them even though the agent's string table does not list them.
+ * them even though the agent's string table does not list them, and
+ * _forever_ because WoW Forever shipped after the agent was built.
  *
  * The _classic_ directory is reused by each Classic progression expansion in
  * turn, so its mapping is a default rather than a fact and is marked
@@ -64,12 +65,15 @@ static const FlavorDirectory flavor_directories[] = {
 	{ "_classic_titan_",  "classic_titan_reforged", FALSE },
 	{ "_classic_era_",    "classic_era",            FALSE },
 	{ "_classic_era_ptr_", "classic_era",           FALSE },
+	{ "_forever_",        "forever",                FALSE },
 	{ NULL,               NULL,                     FALSE }
 };
 
 /* Product codes as they appear on the second line of a flavor's
  * .flavor.info.  Blizzard writes this, so it beats the directory name.  The
- * codes come from the agent's string table; "wow" is from a real install. */
+ * codes come from the agent's string table; "wow" and "wowf" are from a
+ * real install.  WoW Forever breaks the wow_ naming pattern, so do not
+ * guess codes for its test realms - add them when one is seen. */
 static const FlavorProduct flavor_products[] = {
 	{ "wow",                 "retail" },
 	{ "wow_beta",            "retail" },
@@ -82,6 +86,7 @@ static const FlavorProduct flavor_products[] = {
 	{ "wow_classic_era_ptr", "classic_era" },
 	{ "wow_classic_titan",   "classic_titan_reforged" },
 	{ "wow_anniversary",     "bcc_anniversary" },
+	{ "wowf",                "forever" },
 	{ NULL,                  NULL }
 };
 
